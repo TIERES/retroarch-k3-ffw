@@ -25,11 +25,11 @@
  *  the environment:
  *    WECAMP_STREAM_URL       rtmp(s)://... or a file path (required)
  *    WECAMP_FFMPEG           ffmpeg.exe path            (default ffmpeg.exe)
- *    WECAMP_STREAM_SIZE      WxH                        (default 640x480)
+ *    WECAMP_STREAM_SIZE      WxH                        (default 960x720)
  *    WECAMP_STREAM_FPS       output fps                 (default 30)
- *    WECAMP_STREAM_VBITRATE  x264 bitrate               (default 1500k)
+ *    WECAMP_STREAM_VBITRATE  x264 bitrate               (default 4000k)
  *    WECAMP_STREAM_ABITRATE  AAC bitrate                (default 128k)
- *    WECAMP_STREAM_PRESET    x264 preset                (default veryfast)
+ *    WECAMP_STREAM_PRESET    x264 preset                (default ultrafast)
  *    WECAMP_FFMPEG_LOG       ffmpeg's stderr log        (default wecamp-ffmpeg.log)
  */
 
@@ -111,7 +111,7 @@ static void wc_env(const char *name, char *out, size_t len, const char *def)
       strlcpy(out, def, len);
 }
 
-/* "1500k" -> "3000k" (bufsize = 2 x bitrate); anything else is passed as is */
+/* e.g. "4000k" -> "8000k" (bufsize = 2 x bitrate); anything else is passed as is */
 static void wc_double_rate(const char *in, char *out, size_t len)
 {
    char *end = NULL;
@@ -621,10 +621,10 @@ static void *wc_init(const struct record_params *params)
    }
    wc_env("WECAMP_FFMPEG",          wc->ffmpeg,   sizeof(wc->ffmpeg),   "ffmpeg.exe");
    wc_env("WECAMP_FFMPEG_LOG",      wc->log_path, sizeof(wc->log_path), "wecamp-ffmpeg.log");
-   wc_env("WECAMP_STREAM_VBITRATE", wc->vbitrate, sizeof(wc->vbitrate), "1500k");
+   wc_env("WECAMP_STREAM_VBITRATE", wc->vbitrate, sizeof(wc->vbitrate), "4000k");
    wc_env("WECAMP_STREAM_ABITRATE", wc->abitrate, sizeof(wc->abitrate), "128k");
-   wc_env("WECAMP_STREAM_PRESET",   wc->preset,   sizeof(wc->preset),   "veryfast");
-   wc_env("WECAMP_STREAM_SIZE",     size,         sizeof(size),         "640x480");
+   wc_env("WECAMP_STREAM_PRESET",   wc->preset,   sizeof(wc->preset),   "ultrafast");
+   wc_env("WECAMP_STREAM_SIZE",     size,         sizeof(size),         "960x720");
    wc_env("WECAMP_STREAM_FPS",      tmp,          sizeof(tmp),          "30");
    if (sscanf(size, "%ux%u", &wc->out_w, &wc->out_h) != 2
          || wc->out_w < 64 || wc->out_h < 64 || wc->out_w > 1920 || wc->out_h > 1080)

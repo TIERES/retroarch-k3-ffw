@@ -13,7 +13,7 @@ Purpose: run a headless Watch Live spectator for a WE Camp match. RetroArch must
 - `WECAMP_WATCH_ROOM=<display name>` is optional.
 - `WECAMP_STREAM_URL=<rtmp://... or file>` turns on the stream output. Without it, the worker only watches.
 - `WECAMP_BROADCASTER_START_TIMEOUT=<s>` (default 120): quit if the Watch Live game has not started by then.
-- Stream options (all optional): `WECAMP_FFMPEG`, `WECAMP_STREAM_SIZE` (640x480), `WECAMP_STREAM_FPS` (30), `WECAMP_STREAM_VBITRATE` (1500k), `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_STREAM_PRESET` (veryfast), `WECAMP_FFMPEG_LOG`.
+- Stream options (all optional): `WECAMP_FFMPEG`, `WECAMP_STREAM_SIZE` (960x720), `WECAMP_STREAM_FPS` (30), `WECAMP_STREAM_VBITRATE` (4000k), `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_FFMPEG_LOG`.
 
 `kaillera/kaillera.c` resolves the optional `kailleraWatchSession` DLL export and loads `kailleraclient.dll`; the broadcaster build of that DLL sees the same environment and starts Watch Live without opening the Kaillera lobby window. Keep the state pump active: it advances the existing `KSSDFA` transitions and invokes RetroArch's game callback.
 
@@ -45,6 +45,8 @@ This is a record driver named "wecamp", registered before "null" in `record_driv
 **Deployment**
 - The worker config is in `kaillera-client` `tools/broadcaster/`: video/audio/input drivers null, `vrr_runloop_enable` for timer pacing.
 - With that config it runs without a window, even from an SSH session.
+- `start-broadcast.cmd` and `ffmpeg-jogo.cmd` at the repository root are the Windows launch wrappers deployed alongside RetroArch in `C:\broadcaster`. Keep them versioned with the broadcaster code. The first sets the session and stream environment before launching RetroArch; the second replaces the configured FFmpeg wrapper so the waiting clip can hand off to the game stream on the same YouTube RTMP connection.
+- `start-broadcast.cmd` defaults to 960x720 at 4000k with x264 `ultrafast` (2026-11-29), each overridable by the environment. 960x720 is 3x the 320x240 game, the 4:3 720p, so YouTube offers a 720p rendition. On the i5 M 460 notebook, two matches at once with the ball in play use about 60% CPU (superfast: 90-99%; 640x480 veryfast: 76%). The agent (`kaillera-client` `tools/broadcaster/agent`) passes the same `WECAMP_STREAM_SIZE` it uses for the waiting/end clips, which share the YouTube stream. `WECAMP_FFMPEG` can override its FFmpeg executable selection; the fallback path is specific to the broadcaster machine.
 
 ### Changed files in this branch
 
