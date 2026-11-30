@@ -478,6 +478,12 @@ int (WINAPI* kailleraRetryConnectGetFrameIndexF)();
 int (WINAPI* kailleraRetryConnectGetTotalFramesF)();
 void (WINAPI* kailleraRetryConnectSeekLocalF)(int frame_index);
 
+/* Reconectar's saved points - optional, same convention. See
+   kailleraResumePointSave() and kailleraRetryConnectTryResumePoint(). */
+int (WINAPI* kailleraResumePointMarkF)();
+int (WINAPI* kailleraResumePointSaveF)(int frame, const void* state, int stateSize, const void* image, int imageSize);
+int (WINAPI* kailleraRetryConnectTakeResumePointF)(void* buf, int cap, int stateSize, int* outFrame);
+
 /* Playback checkpoint rewind - optional, same convention. See kaillera.h's
    kailleraPlaybackRewindTick(). */
 int (WINAPI* kailleraPlaybackGetFrameIndexF)();
@@ -544,6 +550,9 @@ void CloseKaillera() {
    kailleraRetryConnectGetFrameIndexF      = NULL;
    kailleraRetryConnectGetTotalFramesF     = NULL;
    kailleraRetryConnectSeekLocalF          = NULL;
+   kailleraResumePointMarkF                = NULL;
+   kailleraResumePointSaveF                = NULL;
+   kailleraRetryConnectTakeResumePointF    = NULL;
    kailleraPlaybackGetFrameIndexF          = NULL;
    kailleraPlaybackSeekToFrameF            = NULL;
    kailleraPlaybackGetTotalFramesF         = NULL;
@@ -907,6 +916,9 @@ void LoadKaillera() {
       kailleraRetryConnectGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectGetFrameIndex");
       kailleraRetryConnectGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectGetTotalFrames");
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectSeekLocal");
+      kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraResumePointMark");
+      kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave");
+      kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectTakeResumePoint");
       kailleraPlaybackGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraPlaybackGetFrameIndex");
       kailleraPlaybackSeekToFrameF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraPlaybackSeekToFrame");
       kailleraPlaybackGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraPlaybackGetTotalFrames");
@@ -948,6 +960,9 @@ void LoadKaillera() {
       kailleraRetryConnectGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectGetFrameIndex@0");
       kailleraRetryConnectGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectGetTotalFrames@0");
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectSeekLocal@4");
+      kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraResumePointMark@0");
+      kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave@20");
+      kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTakeResumePoint@16");
       kailleraPlaybackGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraPlaybackGetFrameIndex@0");
       kailleraPlaybackSeekToFrameF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraPlaybackSeekToFrame@4");
       kailleraPlaybackGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraPlaybackGetTotalFrames@0");
@@ -2577,6 +2592,114 @@ static void RetryConnectImageShow(const char *extra, size_t extra_size) {
    PinFrame(extra, t.width, t.height, row, row);
 }
 
+/* Reconectar's saved points ("ponto salvo" - kaillera-client's
+   kaillera_retryconnect.cpp). kaillera_sync.c's restore points take the
+   DLL's input count and the picture on screen when they're serialized, and
+   go to the DLL, which saves them, once every PC confirmed them. */
+int kailleraResumeMarkExternal(void) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   return kailleraResumePointMarkF ? kailleraResumePointMarkF() : -1;
+#else
+   return -1;
+#endif
+}
+
+/* The frame on screen, as [pixels][rc_state_image_t] (malloc'd), or NULL. */
+void *kailleraFrameImageCopy(size_t *size) {
+   size_t n = RetryConnectImageSize();
+   char  *img;
+   *size = 0;
+   if (!n || (img = (char*)malloc(n)) == NULL)
+      return NULL;
+   RetryConnectImageFill(img);
+   *size = n;
+   return img;
+}
+
+bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   if (!kailleraResumePointSaveF || state_size > 0x7FFFFFFF || image_size > 0x7FFFFFFF)
+      return false;
+   return kailleraResumePointSaveF(frame, state, (int)state_size,
+         image, (int)image_size) != 0;
+#else
+   return false;
+#endif
+}
+
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+/* Host: the match's saved point that matches the chosen replay, taken on the
+   replay's first frames (kailleraRetryConnectFrameTick() pauses for it) and
+   loaded from kailleraRetryConnectPauseTick() - paused, so no frame runs
+   between loading it and handing it to everyone. */
+static char *s_rc_resume_buf   = NULL;
+static int   s_rc_resume_size  = 0;
+static int   s_rc_resume_frame = 0;
+
+static void RetryConnectDropResumePoint(void) {
+   free(s_rc_resume_buf);
+   s_rc_resume_buf  = NULL;
+   s_rc_resume_size = 0;
+}
+
+/* true if there is one (s_rc_resume_*). */
+static bool RetryConnectTakeResumePoint(void) {
+   size_t state_size = core_serialize_size();
+   size_t cap        = state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t);
+   int    frame      = 0;
+   int    n;
+   RetryConnectDropResumePoint();
+   if (!state_size || !kailleraRetryConnectTakeResumePointF)
+      return false;
+   if ((s_rc_resume_buf = (char*)malloc(cap)) == NULL)
+      return false;
+   n = kailleraRetryConnectTakeResumePointF(s_rc_resume_buf, (int)cap, (int)state_size, &frame);
+   if (n < (int)state_size) {
+      RetryConnectDropResumePoint();
+      return false;
+   }
+   s_rc_resume_size  = n;
+   s_rc_resume_frame = frame;
+   return true;
+}
+
+static void RetryConnectApplyResumePoint(void) {
+   size_t state_size = core_serialize_size();
+   retro_ctx_serialize_info_t info;
+   char msg[256];
+
+   if (!s_rc_resume_buf)
+      return;
+   if (!kailleraRetryConnectCanControl() || (size_t)s_rc_resume_size < state_size) {
+      RetryConnectDropResumePoint();
+      return;
+   }
+   info.data_const = s_rc_resume_buf;
+   info.data       = NULL;
+   info.size       = state_size;
+   if (!core_unserialize(&info)) {
+      runloop_msg_queue_push("Reconectar: falha ao carregar o ponto salvo da partida - use o avanco rapido.",
+            1, 8 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      RetryConnectDropResumePoint();
+      return;
+   }
+   kailleraRetryConnectSeekLocal(s_rc_resume_frame);
+   RetryConnectImageShow(s_rc_resume_buf + state_size, (size_t)s_rc_resume_size - state_size);
+   /* To everyone, exactly like a pause (the picture too). */
+   kailleraRetryConnectUploadState(s_rc_resume_buf, s_rc_resume_size);
+   {
+      int at    = s_rc_resume_frame / 60;
+      int total = kailleraRetryConnectGetTotalFrames();
+      int left  = total > s_rc_resume_frame ? (total - s_rc_resume_frame) / 60 : 0;
+      snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
+            "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+   }
+   runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   RetryConnectDropResumePoint();
+}
+#endif
+
 /* With reload_locally, the host also loads the exact blob it just sent back
    into its own core - used for the final capture right before go-live (see
    TickRetryConnectSequence()). Otherwise the host would resume live play from
@@ -2809,8 +2932,9 @@ void kailleraRetryConnectFrameTick() {
       kaillera_retryconnect_host_select()) is timed to land around the same
       moment this fires. */
    {
-      static bool was_active = false;
-      static long seen_game  = -1;
+      static bool was_active    = false;
+      static bool resume_asked  = false;
+      static long seen_game     = -1;
       bool now_active = kailleraRetryConnectActive();
       /* A new game starts from scratch. This only ran during a game, so an
          attempt that ended before going live left was_active set - and the
@@ -2819,9 +2943,11 @@ void kailleraRetryConnectFrameTick() {
       if (seen_game != s_kaillera_game_serial) {
          seen_game                     = s_kaillera_game_serial;
          was_active                    = false;
+         resume_asked                  = false;
          s_peer_initial_pause_deadline = 0;
          s_rc_seq                      = RC_SEQ_NONE;
          s_rc_neutral_input_until      = 0;
+         RetryConnectDropResumePoint();
       }
       if (now_active && !was_active && !kailleraRetryConnectCanControl()) {
          s_peer_initial_pause_deadline = GetTickCount() + RETRYCONNECT_PEER_INITIAL_PLAY_MS;
@@ -2829,6 +2955,15 @@ void kailleraRetryConnectFrameTick() {
             s_peer_initial_pause_deadline = 1;
       }
       was_active = now_active;
+      /* Host: the match's saved point, if this PC has one for this replay -
+         asked once the core has run a couple of frames, then pause; it's
+         loaded and handed to everyone from kailleraRetryConnectPauseTick(). */
+      if (     now_active && !resume_asked && current_core_frame >= 3
+            && kailleraRetryConnectCanControl()) {
+         resume_asked = true;
+         if (RetryConnectTakeResumePoint())
+            command_event(CMD_EVENT_PAUSE, NULL);
+      }
    }
    if (s_peer_initial_pause_deadline != 0 &&
          (LONG)(GetTickCount() - s_peer_initial_pause_deadline) >= 0) {
@@ -2883,6 +3018,11 @@ void kailleraRetryConnectPauseTick() {
 
    if (kailleraRetryConnectPollF == NULL)
       return;
+
+   /* The saved point taken on the replay's first frames (host) - see
+      kailleraRetryConnectFrameTick(). */
+   if (s_rc_resume_buf)
+      RetryConnectApplyResumePoint();
 
    /* Enter (commit to this point) - host only, only while actually paused
       (this function only runs from RUNLOOP_STATE_PAUSE, so we know we are).
