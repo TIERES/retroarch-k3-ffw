@@ -162,6 +162,12 @@ bool kailleraRetryConnectSuppressLocalInput();
    the caller is expected to have already gated this itself). */
 void kailleraRetryConnectCaptureAndSendState();
 
+/* Call right before a pause turns fast-forward off (Reconectar host, replay
+   playback): the paused screen keeps a copy of the last frame instead of the
+   video driver's own texture, which leaving fast-forward recreates - with
+   Vulkan the pause right after fast-forward was black (kaillera.c). */
+void kailleraPinCachedFrame(void);
+
 /* Host-only: uploads `data`/`size` (a core_serialize() blob, taken the
    instant fast-forward stops - see the pause hotkey block, runloop.c) to the
    community server and, on success, notifies every other player

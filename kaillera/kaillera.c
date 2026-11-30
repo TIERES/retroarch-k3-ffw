@@ -1718,6 +1718,7 @@ static void PlaybackTogglePause(void) {
    if (runloop_st->flags & RUNLOOP_FLAG_PAUSED)
       command_event(CMD_EVENT_UNPAUSE, NULL);
    else {
+      kailleraPinCachedFrame(); /* before fast-forward goes off - see there */
       PlaybackSetFastForward(false); /* wouldn't make sense to still be fast-forwarding once paused */
       command_event(CMD_EVENT_PAUSE, NULL);
    }
@@ -1733,6 +1734,7 @@ static void RetryConnectTogglePause(void) {
    if (runloop_st->flags & RUNLOOP_FLAG_PAUSED)
       command_event(CMD_EVENT_UNPAUSE, NULL);
    else {
+      kailleraPinCachedFrame(); /* before fast-forward goes off - see there */
       PlaybackSetFastForward(false); /* wouldn't make sense to still be fast-forwarding once paused */
       command_event(CMD_EVENT_PAUSE, NULL);
       kailleraRetryConnectCaptureAndSendState();
@@ -2473,12 +2475,54 @@ typedef struct {
    unsigned bytes;   /* the pixels right before this trailer */
 } rc_state_image_t;
 
-/* The peer's copy of the last picture - frame_cache_data points at it while
-   paused, so it's only freed once replaced. */
-static void *s_rc_peer_image = NULL;
+/* Our own copy of the frame shown while paused (video_driver_cached_frame())
+   - frame_cache_data points at it, so it's only freed once replaced. */
+static void *s_pinned_frame = NULL;
 
 static size_t RetryConnectImageRowBytes(unsigned width, unsigned pix_fmt) {
    return (size_t)width * (pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2);
+}
+
+/* Points the frame cache at a private copy of `height` rows of `row` bytes,
+   `pitch` apart in src. */
+static void PinFrame(const char *src, unsigned width, unsigned height,
+      size_t pitch, size_t row) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   char    *img = (char*)malloc(row * height);
+   unsigned y;
+   if (img == NULL)
+      return;
+   for (y = 0; y < height; y++)
+      memcpy(img + y * row, src + y * pitch, row);
+   video_st->frame_cache_data   = img;
+   video_st->frame_cache_width  = width;
+   video_st->frame_cache_height = height;
+   video_st->frame_cache_pitch  = row;
+   free(s_pinned_frame);
+   s_pinned_frame = img;
+}
+
+/* A pause right after fast-forward showed a black screen with Vulkan
+   (Batocera - offline too, and the released 0.16 as well, 2026-11-30):
+   pcsx_rearmed draws straight into the Vulkan driver's own texture
+   (RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER), which leaving
+   fast-forward recreates along with the swapchain, and the paused screen
+   kept showing that texture's new, empty memory. Called before a pause turns
+   fast-forward off, so the paused screen shows a copy instead. */
+void kailleraPinCachedFrame(void) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   size_t row;
+   if (  !video_st->frame_cache_data
+       || video_st->frame_cache_data == RETRO_HW_FRAME_BUFFER_VALID
+       || video_st->frame_cache_data == s_pinned_frame
+       || !video_st->frame_cache_width
+       || !video_st->frame_cache_height)
+      return;
+   row = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   if (row > video_st->frame_cache_pitch)
+      return;
+   PinFrame((const char*)video_st->frame_cache_data, video_st->frame_cache_width,
+         video_st->frame_cache_height, video_st->frame_cache_pitch, row);
 }
 
 /* Host: the bytes RetryConnectImageFill() appends - 0 if there's no
@@ -2519,25 +2563,18 @@ static void RetryConnectImageFill(char *dst) {
 static void RetryConnectImageShow(const char *extra, size_t extra_size) {
    video_driver_state_t *video_st = video_state_get_ptr();
    rc_state_image_t t;
-   void *img;
+   size_t row;
    if (extra_size < sizeof(t))
       return;
    memcpy(&t, extra + extra_size - sizeof(t), sizeof(t));
+   row = RetryConnectImageRowBytes(t.width, t.pix_fmt);
    if (  t.magic != RC_STATE_IMAGE_MAGIC
        || t.pix_fmt != (unsigned)video_st->pix_fmt
        || !t.width || !t.height
        || (size_t)t.bytes != extra_size - sizeof(t)
-       || RetryConnectImageRowBytes(t.width, t.pix_fmt) * t.height != (size_t)t.bytes)
+       || row * t.height != (size_t)t.bytes)
       return;
-   if ((img = malloc(t.bytes)) == NULL)
-      return;
-   memcpy(img, extra, t.bytes);
-   video_st->frame_cache_data   = img;
-   video_st->frame_cache_width  = t.width;
-   video_st->frame_cache_height = t.height;
-   video_st->frame_cache_pitch  = RetryConnectImageRowBytes(t.width, t.pix_fmt);
-   free(s_rc_peer_image);
-   s_rc_peer_image = img;
+   PinFrame(extra, t.width, t.height, row, row);
 }
 
 /* With reload_locally, the host also loads the exact blob it just sent back

@@ -6338,9 +6338,17 @@ static enum runloop_state_enum runloop_check_state(
       }
 
       /* Decide pause hotkey */
-      runloop_pause_toggle(&runloop_paused_hotkey,
-            pause_pressed, old_pause_pressed,
-            focused, old_focus);
+      {
+         bool was_paused = (runloop_st->flags & RUNLOOP_FLAG_PAUSED) ? true : false;
+         runloop_pause_toggle(&runloop_paused_hotkey,
+               pause_pressed, old_pause_pressed,
+               focused, old_focus);
+         /* Just paused: the paused screen keeps a copy of the last frame -
+            fast-forward, turned off further down, can recreate the texture
+            it lives in (black pause with Vulkan, kailleraPinCachedFrame()). */
+         if (!was_paused && (runloop_st->flags & RUNLOOP_FLAG_PAUSED))
+            kailleraPinCachedFrame();
+      }
 
       old_focus           = focused;
       old_pause_pressed   = pause_pressed;
@@ -6410,6 +6418,10 @@ static enum runloop_state_enum runloop_check_state(
             command_event(CMD_EVENT_UNPAUSE, NULL);
          else
          {
+            /* The paused screen keeps a copy of the last frame - leaving
+               fast-forward below can recreate the texture it lives in
+               (black pause with Vulkan, see kailleraPinCachedFrame()). */
+            kailleraPinCachedFrame();
             /* Stop fast-forward first - it wouldn't make sense to still be
                fast-forwarding once paused. */
             if (runloop_st->flags & RUNLOOP_FLAG_FASTMOTION)
@@ -6444,6 +6456,7 @@ static enum runloop_state_enum runloop_check_state(
             command_event(CMD_EVENT_UNPAUSE, NULL);
          else
          {
+            kailleraPinCachedFrame(); /* see the retry-connect block above */
             if (runloop_st->flags & RUNLOOP_FLAG_FASTMOTION)
             {
                input_st->flags &= ~INP_FLAG_NONBLOCKING;
