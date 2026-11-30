@@ -2594,8 +2594,9 @@ static void RetryConnectImageShow(const char *extra, size_t extra_size) {
 
 /* Reconectar's saved points ("ponto salvo" - kaillera-client's
    kaillera_retryconnect.cpp). kaillera_sync.c's restore points take the
-   DLL's input count and the picture on screen when they're serialized, and
-   go to the DLL, which saves them, once every PC confirmed them. */
+   DLL's input count and the picture on screen when they're serialized; when
+   the game ends, the newest one every PC confirmed goes to the DLL, which
+   saves it. */
 int kailleraResumeMarkExternal(void) {
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    return kailleraResumePointMarkF ? kailleraResumePointMarkF() : -1;

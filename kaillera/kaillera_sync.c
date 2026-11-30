@@ -270,7 +270,7 @@ static unsigned            ksync_prompt_total;       /* frames since the prompt 
 static int                 ksync_prompt_shown;
 /* Reconectar's saved points: per restore point, the DLL's input count when
    it was serialized and the picture on screen then - see
-   ksync_resume_point_tick(). Main thread only. */
+   ksync_resume_point_save(). Main thread only. */
 typedef struct
 {
    void    *image;
@@ -284,6 +284,7 @@ static ksync_resume_info_t ksync_resume_info[KSYNC_SNAPSHOTS]; /* by id % SNAPSH
 static bool                ksync_resume_saved_any;
 static unsigned            ksync_resume_saved_id, ksync_resume_saved_epoch;
 static int                 ksync_resume_saved_mark;  /* last one the DLL wrote, 0 = none */
+static void                ksync_resume_point_save(void);
 /* Per-game summary (logs\kaillera_sync.log). */
 static unsigned            ksync_snaps_taken, ksync_snaps_blob_ok,
                            ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -1227,6 +1228,9 @@ void kailleraSyncGameEnd(void)
    int  summary_count = 0;
    int  i;
 
+   /* Reconectar's saved point - before the points are dropped below. */
+   ksync_resume_point_save();
+
    KSYNC_LOCK();
    if (ksync_digest_enabled && ksync_snaps_taken)
       snprintf(summary[summary_count++], sizeof(summary[0]),
@@ -1700,7 +1704,6 @@ static int  ksync_compare_states(ksync_peer_t *peer, char (*log)[320], int max_l
 static bool ksync_on_desync(void);
 static void ksync_show_prompt(void);
 static void ksync_rollback_tick(void);
-static void ksync_resume_point_tick(void);
 
 void kailleraSyncFrameTick(void)
 {
@@ -1834,7 +1837,6 @@ void kailleraSyncFrameTick(void)
    }
 
    ksync_rollback_tick();
-   ksync_resume_point_tick();
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1939,11 +1941,14 @@ static void ksync_take_snapshot(unsigned id)
    kailleraChatSendExternal(msg);
 }
 
-/* The newest restore point every PC confirmed, once: to the DLL as this
-   match's saved point for a Reconectar (only points taken by
-   ksync_take_snapshot() have a mark - not a rollback's base point, which
-   the input stream has moved past). Main thread. */
-static void ksync_resume_point_tick(void)
+/* The game ended (the player left): the newest restore point every PC
+   confirmed goes to the DLL as this match's saved point for a Reconectar.
+   Only then - writing it during the match (every new point, ~10 s) made the
+   game stutter; each PC saves its own, and in a Reconectar a host whose PC
+   didn't (it lost power...) gets another player's. Only points taken by
+   ksync_take_snapshot() have a mark - not a rollback's base point, which the
+   input stream has moved past. Main thread. */
+static void ksync_resume_point_save(void)
 {
    ksync_snapshot_t    *best = NULL;
    ksync_resume_info_t *r;
