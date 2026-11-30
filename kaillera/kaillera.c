@@ -2455,6 +2455,91 @@ static void RetryConnectStartCountdown(void) {
    s_rc_last_announced_second = -1;
 }
 
+/* What the host's screen shows when it hands a state off. The peer loads the
+   state without running a frame (see ApplyRetryConnectStateReady()), so its
+   screen kept the last frame it ran itself - the replay's boot, black
+   (TIERES x JeffersonCoimbra test, 2026-11-30). The host's picture is
+   appended after the state bytes, the same way as watch_state_trailer_t: an
+   older peer gets the blob cut to its core_serialize_size() buffer
+   (kaillera-client copies min(size, capacity)) and never sees it, and an
+   older host sends none. Layout: [state][pixels, rows packed][trailer]. */
+#define RC_STATE_IMAGE_MAGIC 0x31474952 /* "RIG1" */
+#define RC_STATE_IMAGE_MAX   (8 * 1024 * 1024)
+typedef struct {
+   unsigned magic;
+   unsigned width;
+   unsigned height;
+   unsigned pix_fmt; /* enum retro_pixel_format */
+   unsigned bytes;   /* the pixels right before this trailer */
+} rc_state_image_t;
+
+/* The peer's copy of the last picture - frame_cache_data points at it while
+   paused, so it's only freed once replaced. */
+static void *s_rc_peer_image = NULL;
+
+static size_t RetryConnectImageRowBytes(unsigned width, unsigned pix_fmt) {
+   return (size_t)width * (pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2);
+}
+
+/* Host: the bytes RetryConnectImageFill() appends - 0 if there's no
+   software frame to copy. */
+static size_t RetryConnectImageSize(void) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   size_t row;
+   if (  !video_st->frame_cache_data
+       || video_st->frame_cache_data == RETRO_HW_FRAME_BUFFER_VALID
+       || !video_st->frame_cache_width
+       || !video_st->frame_cache_height)
+      return 0;
+   row = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   if (row > video_st->frame_cache_pitch || row * video_st->frame_cache_height > RC_STATE_IMAGE_MAX)
+      return 0;
+   return row * video_st->frame_cache_height + sizeof(rc_state_image_t);
+}
+
+static void RetryConnectImageFill(char *dst) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   const char *src = (const char*)video_st->frame_cache_data;
+   size_t row      = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   rc_state_image_t t;
+   unsigned y;
+   for (y = 0; y < video_st->frame_cache_height; y++)
+      memcpy(dst + y * row, src + y * video_st->frame_cache_pitch, row);
+   t.magic   = RC_STATE_IMAGE_MAGIC;
+   t.width   = video_st->frame_cache_width;
+   t.height  = video_st->frame_cache_height;
+   t.pix_fmt = (unsigned)video_st->pix_fmt;
+   t.bytes   = (unsigned)(row * video_st->frame_cache_height);
+   memcpy(dst + t.bytes, &t, sizeof(t)); /* not necessarily aligned */
+}
+
+/* Peer: `extra` bytes after the state (image + trailer, if the host sent
+   one) - becomes the frame the paused loop keeps showing
+   (video_driver_cached_frame()) until the game runs again. */
+static void RetryConnectImageShow(const char *extra, size_t extra_size) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   rc_state_image_t t;
+   void *img;
+   if (extra_size < sizeof(t))
+      return;
+   memcpy(&t, extra + extra_size - sizeof(t), sizeof(t));
+   if (  t.magic != RC_STATE_IMAGE_MAGIC
+       || t.pix_fmt != (unsigned)video_st->pix_fmt
+       || !t.width || !t.height
+       || (size_t)t.bytes != extra_size - sizeof(t)
+       || RetryConnectImageRowBytes(t.width, t.pix_fmt) * t.height != (size_t)t.bytes)
+      return;
+   if ((img = malloc(t.bytes)) == NULL)
+      return;
+   memcpy(img, extra, t.bytes);
+   video_st->frame_cache_data   = img;
+   video_st->frame_cache_width  = t.width;
+   video_st->frame_cache_height = t.height;
+   video_st->frame_cache_pitch  = RetryConnectImageRowBytes(t.width, t.pix_fmt);
+   free(s_rc_peer_image);
+   s_rc_peer_image = img;
+}
+
 /* With reload_locally, the host also loads the exact blob it just sent back
    into its own core - used for the final capture right before go-live (see
    TickRetryConnectSequence()). Otherwise the host would resume live play from
@@ -2468,7 +2553,8 @@ static void RetryConnectCaptureAndSendState(bool reload_locally) {
    /* no-op - see kailleraRetryConnectCanControl() above */
 #else
    size_t state_size = core_serialize_size();
-   void  *state_buf  = state_size ? malloc(state_size) : NULL;
+   size_t image_size = state_size ? RetryConnectImageSize() : 0;
+   void  *state_buf  = state_size ? malloc(state_size + image_size) : NULL;
 
    if (state_buf != NULL) {
       retro_ctx_serialize_info_t info;
@@ -2476,7 +2562,10 @@ static void RetryConnectCaptureAndSendState(bool reload_locally) {
       info.data_const = NULL;
       info.size       = state_size;
       if (core_serialize(&info)) {
-         kailleraRetryConnectUploadState(state_buf, (int)state_size);
+         /* the picture on screen now - see rc_state_image_t */
+         if (image_size)
+            RetryConnectImageFill((char*)state_buf + state_size);
+         kailleraRetryConnectUploadState(state_buf, (int)(state_size + image_size));
          if (reload_locally) {
             retro_ctx_serialize_info_t load;
             load.data_const = state_buf;
@@ -2513,19 +2602,22 @@ static void ApplyRetryConnectStateReady(void) {
       return;
    }
 
-   state_buf = malloc(state_size);
+   /* room for the host's picture after the state - see rc_state_image_t */
+   state_buf = malloc(state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t));
    if (state_buf == NULL) {
       command_event(CMD_EVENT_PAUSE, NULL);
       return;
    }
 
-   n = kailleraRetryConnectDownloadState(state_buf, (int)state_size, NULL);
-   if (n > 0 && (size_t)n == state_size) {
+   n = kailleraRetryConnectDownloadState(state_buf,
+         (int)(state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t)), NULL);
+   if (n > 0 && (size_t)n >= state_size) {
       retro_ctx_serialize_info_t info;
       info.data_const = state_buf;
       info.data       = NULL;
-      info.size       = (size_t)n;
+      info.size       = state_size;
       core_unserialize(&info);
+      RetryConnectImageShow((const char*)state_buf + state_size, (size_t)n - state_size);
       free(state_buf);
       command_event(CMD_EVENT_PAUSE, NULL);
       return;
@@ -2869,6 +2961,10 @@ void EndKailleraGame() {
 #endif
       command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
+      /* The replay toolbar is only hidden by the per-frame ticks, which stop
+         with the game - a Reconectar attempt ended by a Drop (or the room
+         closing) left it over the empty window. */
+      PlaybackToolbarSetVisible(false);
       /* Core unloaded, card files closed: the DLL can send the online
          memory cards back (no-op for any other game). */
       if (kailleraMemcardFinishF != NULL)
