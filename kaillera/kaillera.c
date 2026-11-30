@@ -2896,8 +2896,10 @@ static DWORD s_peer_initial_pause_deadline = 0;
    auto-pauses this many frames before the end (exactly like pressing Pause:
    stops fast-forward, syncs everyone to this frame), and again on every try
    to play on from inside that stretch - only Rebobinar or Selecionar (go
-   live) get out of it. ~30s at 60fps. */
-#define RETRYCONNECT_END_GUARD_FRAMES (30 * 60)
+   live) get out of it. 1 s at 60fps: it was 30 s, and a goal scored in the
+   match's last seconds was left out of the resumed match (Walter,
+   2026-11-30). */
+#define RETRYCONNECT_END_GUARD_FRAMES 60
 
 static void RetryConnectEndGuardTick(void) {
    int total, frame_index;
