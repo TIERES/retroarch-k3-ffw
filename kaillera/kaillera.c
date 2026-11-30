@@ -2066,6 +2066,18 @@ static LRESULT CALLBACK PlaybackToolbarWndProc(HWND hwnd, UINT msg, WPARAM wp, L
    return DefWindowProc(hwnd, msg, wp, lp);
 }
 
+/* Where PlaybackToolbarPosition() last put the toolbar - false = put it there
+   again (and on top) on the next call. */
+static bool s_pb_toolbar_placed = false;
+static int  s_pb_toolbar_x      = 0;
+static int  s_pb_toolbar_y      = 0;
+
+/* Called every frame: moves the toolbar only when the game window moved.
+   Under Wine (Batocera) each SetWindowPos()/ShowWindow() of the toolbar is a
+   request to the X server, and the game window it covers changes how its
+   image reaches the screen - with the toolbar hidden and shown every frame,
+   fast-forward stayed at about normal speed (TIERES, Reconectar,
+   2026-11-30). */
 static void PlaybackToolbarPosition(HWND toolbar) {
    HWND game_hwnd;
    RECT game_rect;
@@ -2077,8 +2089,34 @@ static void PlaybackToolbarPosition(HWND toolbar) {
    {
       int x = game_rect.left + (game_rect.right - game_rect.left - PB_TOOLBAR_W) / 2;
       int y = game_rect.top + 20;
+      if (s_pb_toolbar_placed && x == s_pb_toolbar_x && y == s_pb_toolbar_y)
+         return;
+      s_pb_toolbar_placed = true;
+      s_pb_toolbar_x      = x;
+      s_pb_toolbar_y      = y;
       SetWindowPos(toolbar, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
    }
+}
+
+/* The buttons show the live pause/fast-forward state (which the keyboard
+   changes too) and the progress bar moves - repainted at most every
+   PB_TOOLBAR_REFRESH_MS, at once when pause/fast-forward change. Every frame
+   was hundreds of repaints a second in fast-forward. */
+#define PB_TOOLBAR_REFRESH_MS 100
+static void PlaybackToolbarRefresh(void) {
+   static DWORD last_paint = 0;
+   static int   last_state = -1;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   int   state = ((runloop_st->flags & RUNLOOP_FLAG_PAUSED)     ? 1 : 0)
+               | ((runloop_st->flags & RUNLOOP_FLAG_FASTMOTION) ? 2 : 0);
+   DWORD now   = GetTickCount();
+   if (s_pb_toolbar == NULL)
+      return;
+   if (state == last_state && now - last_paint < PB_TOOLBAR_REFRESH_MS)
+      return;
+   last_state = state;
+   last_paint = now;
+   InvalidateRect(s_pb_toolbar, NULL, FALSE);
 }
 
 static void PlaybackToolbarCreateTooltip(HWND toolbar) {
@@ -2135,14 +2173,17 @@ static void PlaybackToolbarEnsureCreated(void) {
    }
 }
 
+/* Called every frame too: only an actual change reaches the window (see
+   PlaybackToolbarPosition()). */
 static void PlaybackToolbarSetVisible(bool visible) {
    if (visible) {
       PlaybackToolbarEnsureCreated();
-      if (s_pb_toolbar) {
+      if (s_pb_toolbar && !IsWindowVisible(s_pb_toolbar)) {
+         s_pb_toolbar_placed = false; /* back in place and on top */
          PlaybackToolbarPosition(s_pb_toolbar);
          ShowWindow(s_pb_toolbar, SW_SHOWNOACTIVATE);
       }
-   } else if (s_pb_toolbar) {
+   } else if (s_pb_toolbar && IsWindowVisible(s_pb_toolbar)) {
       ShowWindow(s_pb_toolbar, SW_HIDE);
    }
 }
@@ -2263,8 +2304,15 @@ void kailleraPlaybackRewindTick(void) {
    /* WS_EX_TOPMOST floats the toolbar above EVERY window, not just
       RetroArch's - only actually show it while the game window is the
       foreground one, so alt-tabbing away doesn't leave it plastered over
-      whatever else the user switches to. */
-   PlaybackToolbarSetVisible(is_static_playback && GetForegroundWindow() == win32_get_window());
+      whatever else the user switches to.
+      In retry-connect the toolbar is kailleraRetryConnectToolbarTick()'s
+      (called right after this one): hiding it here only for that one to
+      show it again hid and showed it every frame - under Wine two X server
+      requests per frame, the game window covered and uncovered each time,
+      and the host's fast-forward at about normal speed (TIERES, Batocera,
+      2026-11-30). */
+   if (!kailleraRetryConnectActive())
+      PlaybackToolbarSetVisible(is_static_playback && GetForegroundWindow() == win32_get_window());
 
    if (!is_static_playback) {
       old_left_pressed = false;
@@ -2274,9 +2322,8 @@ void kailleraPlaybackRewindTick(void) {
       return;
    }
 
-   PlaybackToolbarPosition(s_pb_toolbar); /* cheap - tracks the game window moving/resizing */
-   if (s_pb_toolbar)
-      InvalidateRect(s_pb_toolbar, NULL, FALSE); /* Pause/FF button labels reflect live state, which can change from the keyboard too */
+   PlaybackToolbarPosition(s_pb_toolbar); /* tracks the game window moving/resizing */
+   PlaybackToolbarRefresh(); /* Pause/FF button labels reflect live state, which can change from the keyboard too */
 
    /* Esc = Stop, mirroring the toolbar's Stop button - safe to bind
       directly (bypassing the input-remapping system, same as Left/Enter
@@ -2783,8 +2830,7 @@ void kailleraRetryConnectToolbarTick(void) {
    PlaybackToolbarSetVisible(GetForegroundWindow() == win32_get_window());
 
    PlaybackToolbarPosition(s_pb_toolbar);
-   if (s_pb_toolbar)
-      InvalidateRect(s_pb_toolbar, NULL, FALSE); /* Pause/FF/progress reflect live state, which can change from the keyboard too */
+   PlaybackToolbarRefresh(); /* Pause/FF/progress reflect live state, which can change from the keyboard too */
 
    if (can_control) {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
