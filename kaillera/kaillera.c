@@ -69,6 +69,12 @@ extern int (WINAPI* kailleraGetMultiTapF)();
 extern int (WINAPI* kailleraGetMemcardModeF)();
 #endif
 
+/* Counts the games started (kailleraGameCallback()). The retry-connect ticks
+   compare it with the game they last saw, so their "the replay just started"
+   checks begin from scratch in every game - an attempt that ended before
+   going live left them as they were (see kailleraRetryConnectFrameTick()). */
+static volatile long s_kaillera_game_serial = 0;
+
 
 #if defined(N02_WIN32) || defined(N02_LINUX)
 static int N02CCNV nGameLoad(char* game, int player, int numPlayers, int gameplayType)
@@ -83,6 +89,8 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
 
    if (kNumPlayers > MAX_INPUTS)
       kNumPlayers = MAX_INPUTS;
+
+   s_kaillera_game_serial++; /* only this callback writes it */
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* kailleraIsPlaybackModeF is only ever non-NULL here (see LoadKaillera()
@@ -2626,7 +2634,19 @@ void kailleraRetryConnectFrameTick() {
       moment this fires. */
    {
       static bool was_active = false;
+      static long seen_game  = -1;
       bool now_active = kailleraRetryConnectActive();
+      /* A new game starts from scratch. This only ran during a game, so an
+         attempt that ended before going live left was_active set - and the
+         peer of the next attempt never paused (TIERES x JeffersonCoimbra,
+         2026-11-30) - and possibly a go-live sequence half run. */
+      if (seen_game != s_kaillera_game_serial) {
+         seen_game                     = s_kaillera_game_serial;
+         was_active                    = false;
+         s_peer_initial_pause_deadline = 0;
+         s_rc_seq                      = RC_SEQ_NONE;
+         s_rc_neutral_input_until      = 0;
+      }
       if (now_active && !was_active && !kailleraRetryConnectCanControl()) {
          s_peer_initial_pause_deadline = GetTickCount() + RETRYCONNECT_PEER_INITIAL_PLAY_MS;
          if (s_peer_initial_pause_deadline == 0)
@@ -2730,8 +2750,22 @@ void kailleraRetryConnectToolbarTick(void) {
    /* no-op - see kailleraRetryConnectCanControl() above */
 #else
    static bool was_active = false;
+   static long seen_game  = -1;
    bool now_active = kailleraRetryConnectActive();
    bool can_control = now_active && kailleraRetryConnectCanControl();
+
+   /* A new game: the previous one may have ended mid-attempt (this only runs
+      during a game, so was_active stayed set) - its checkpoints and toolbar go
+      now, and the transition below runs again for this game's own attempt. */
+   if (seen_game != s_kaillera_game_serial) {
+      seen_game = s_kaillera_game_serial;
+      if (was_active) {
+         RetryConnectCheckpointReset();
+         if (!now_active)
+            PlaybackToolbarSetVisible(false);
+      }
+      was_active = false;
+   }
 
    if (now_active != was_active) {
       /* New session (or the previous one just ended) - old checkpoints
