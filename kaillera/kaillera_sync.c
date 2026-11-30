@@ -268,6 +268,23 @@ static unsigned            ksync_r_command_frames;   /* ...or our RESUME, for th
 static unsigned            ksync_prompt_frames;
 static unsigned            ksync_prompt_total;       /* frames since the prompt started */
 static int                 ksync_prompt_shown;
+/* Reconectar's saved points: per restore point, the DLL's input count when
+   it was serialized and the picture on screen then - see
+   ksync_resume_point_save(). Main thread only. */
+typedef struct
+{
+   void    *image;
+   size_t   image_size;
+   unsigned id;
+   unsigned epoch;
+   int      mark;
+   bool     valid;
+} ksync_resume_info_t;
+static ksync_resume_info_t ksync_resume_info[KSYNC_SNAPSHOTS]; /* by id % SNAPSHOTS */
+static bool                ksync_resume_saved_any;
+static unsigned            ksync_resume_saved_id, ksync_resume_saved_epoch;
+static int                 ksync_resume_saved_mark;  /* last one the DLL wrote, 0 = none */
+static void                ksync_resume_point_save(void);
 /* Per-game summary (logs\kaillera_sync.log). */
 static unsigned            ksync_snaps_taken, ksync_snaps_blob_ok,
                            ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -1121,8 +1138,16 @@ static void ksync_rollback_reset(void)
    int i;
 
    for (i = 0; i < KSYNC_SNAPSHOTS; i++)
+   {
       free(ksync_snapshots[i].data);
+      free(ksync_resume_info[i].image);
+   }
    memset(ksync_snapshots, 0, sizeof(ksync_snapshots));
+   memset(ksync_resume_info, 0, sizeof(ksync_resume_info));
+   ksync_resume_saved_any    = false;
+   ksync_resume_saved_id     = 0;
+   ksync_resume_saved_epoch  = 0;
+   ksync_resume_saved_mark   = 0;
    ksync_snapshot_last_id    = 0;
    ksync_capture_stopped     = false;
    ksync_r_state             = KSYNC_R_NONE;
@@ -1199,9 +1224,12 @@ void kailleraSyncGameBegin(int num_players, bool playback, bool no_memcard,
 
 void kailleraSyncGameEnd(void)
 {
-   char summary[KSYNC_MAX_REMOTES + 1][200];
+   char summary[KSYNC_MAX_REMOTES + 2][200];
    int  summary_count = 0;
    int  i;
+
+   /* Reconectar's saved point - before the points are dropped below. */
+   ksync_resume_point_save();
 
    KSYNC_LOCK();
    if (ksync_digest_enabled && ksync_snaps_taken)
@@ -1212,6 +1240,10 @@ void kailleraSyncGameEnd(void)
             (double)ksync_snaps_usec / 1000.0 / ksync_snaps_taken,
             ksync_snaps_blob_ok, ksync_snaps_ram_ok, ksync_snaps_diff,
             ksync_rollbacks);
+   if (ksync_resume_saved_mark > 0)
+      snprintf(summary[summary_count++], sizeof(summary[0]),
+            "Ponto salvo para o Reconectar: %d:%02d do replay (records\\reconectar).",
+            ksync_resume_saved_mark / 3600, ksync_resume_saved_mark / 60 % 60);
    if (ksync_digest_enabled)
    {
       for (i = 0; i < KSYNC_MAX_REMOTES; i++)
@@ -1894,7 +1926,59 @@ static void ksync_take_snapshot(unsigned id)
    ksync_snaps_taken++;
    ksync_snaps_usec += cpu_features_get_time_usec() - t0;
 
+   /* For Reconectar: where this point is in the game's input (the DLL's count
+      - this frame's input was the last one it got) and what's on screen. */
+   {
+      ksync_resume_info_t *r = &ksync_resume_info[id % KSYNC_SNAPSHOTS];
+      free(r->image);
+      r->image = kailleraFrameImageCopy(&r->image_size);
+      r->id    = id;
+      r->epoch = ksync_epoch;
+      r->mark  = kailleraResumeMarkExternal();
+      r->valid = r->mark > 0;
+   }
+
    kailleraChatSendExternal(msg);
+}
+
+/* The game ended (the player left): the newest restore point every PC
+   confirmed goes to the DLL as this match's saved point for a Reconectar.
+   Only then - writing it during the match (every new point, ~10 s) made the
+   game stutter; each PC saves its own, and in a Reconectar a host whose PC
+   didn't (it lost power...) gets another player's. Only points taken by
+   ksync_take_snapshot() have a mark - not a rollback's base point, which the
+   input stream has moved past. Main thread. */
+static void ksync_resume_point_save(void)
+{
+   ksync_snapshot_t    *best = NULL;
+   ksync_resume_info_t *r;
+   int i;
+
+   if (!ksync_digest_enabled)
+      return;
+   KSYNC_LOCK();
+   for (i = 0; i < KSYNC_SNAPSHOTS; i++)
+   {
+      ksync_snapshot_t *s = &ksync_snapshots[i];
+      if (ksync_snapshot_usable(s) && (!best || s->id > best->id))
+         best = s;
+   }
+   KSYNC_UNLOCK();
+   if (!best || !best->data)
+      return;
+   if (     ksync_resume_saved_any && best->epoch == ksync_resume_saved_epoch
+         && best->id <= ksync_resume_saved_id)
+      return;
+   ksync_resume_saved_any   = true;
+   ksync_resume_saved_id    = best->id;
+   ksync_resume_saved_epoch = best->epoch;
+
+   r = &ksync_resume_info[best->id % KSYNC_SNAPSHOTS];
+   if (!r->valid || r->id != best->id || r->epoch != best->epoch)
+      return;
+   if (kailleraResumePointSaveExternal(r->mark, best->data, best->size,
+            r->image, r->image_size))
+      ksync_resume_saved_mark = r->mark;
 }
 
 /* Compares a peer's restore point hashes with ours. Caller holds the lock.

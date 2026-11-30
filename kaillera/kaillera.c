@@ -69,6 +69,12 @@ extern int (WINAPI* kailleraGetMultiTapF)();
 extern int (WINAPI* kailleraGetMemcardModeF)();
 #endif
 
+/* Counts the games started (kailleraGameCallback()). The retry-connect ticks
+   compare it with the game they last saw, so their "the replay just started"
+   checks begin from scratch in every game - an attempt that ended before
+   going live left them as they were (see kailleraRetryConnectFrameTick()). */
+static volatile long s_kaillera_game_serial = 0;
+
 
 #if defined(N02_WIN32) || defined(N02_LINUX)
 static int N02CCNV nGameLoad(char* game, int player, int numPlayers, int gameplayType)
@@ -83,6 +89,8 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
 
    if (kNumPlayers > MAX_INPUTS)
       kNumPlayers = MAX_INPUTS;
+
+   s_kaillera_game_serial++; /* only this callback writes it */
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* kailleraIsPlaybackModeF is only ever non-NULL here (see LoadKaillera()
@@ -470,6 +478,12 @@ int (WINAPI* kailleraRetryConnectGetFrameIndexF)();
 int (WINAPI* kailleraRetryConnectGetTotalFramesF)();
 void (WINAPI* kailleraRetryConnectSeekLocalF)(int frame_index);
 
+/* Reconectar's saved points - optional, same convention. See
+   kailleraResumePointSave() and kailleraRetryConnectTryResumePoint(). */
+int (WINAPI* kailleraResumePointMarkF)();
+int (WINAPI* kailleraResumePointSaveF)(int frame, const void* state, int stateSize, const void* image, int imageSize);
+int (WINAPI* kailleraRetryConnectTakeResumePointF)(void* buf, int cap, int stateSize, int* outFrame);
+
 /* Playback checkpoint rewind - optional, same convention. See kaillera.h's
    kailleraPlaybackRewindTick(). */
 int (WINAPI* kailleraPlaybackGetFrameIndexF)();
@@ -536,6 +550,9 @@ void CloseKaillera() {
    kailleraRetryConnectGetFrameIndexF      = NULL;
    kailleraRetryConnectGetTotalFramesF     = NULL;
    kailleraRetryConnectSeekLocalF          = NULL;
+   kailleraResumePointMarkF                = NULL;
+   kailleraResumePointSaveF                = NULL;
+   kailleraRetryConnectTakeResumePointF    = NULL;
    kailleraPlaybackGetFrameIndexF          = NULL;
    kailleraPlaybackSeekToFrameF            = NULL;
    kailleraPlaybackGetTotalFramesF         = NULL;
@@ -899,6 +916,9 @@ void LoadKaillera() {
       kailleraRetryConnectGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectGetFrameIndex");
       kailleraRetryConnectGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectGetTotalFrames");
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectSeekLocal");
+      kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraResumePointMark");
+      kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave");
+      kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectTakeResumePoint");
       kailleraPlaybackGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraPlaybackGetFrameIndex");
       kailleraPlaybackSeekToFrameF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraPlaybackSeekToFrame");
       kailleraPlaybackGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraPlaybackGetTotalFrames");
@@ -940,6 +960,9 @@ void LoadKaillera() {
       kailleraRetryConnectGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectGetFrameIndex@0");
       kailleraRetryConnectGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectGetTotalFrames@0");
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectSeekLocal@4");
+      kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraResumePointMark@0");
+      kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave@20");
+      kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTakeResumePoint@16");
       kailleraPlaybackGetFrameIndexF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraPlaybackGetFrameIndex@0");
       kailleraPlaybackSeekToFrameF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraPlaybackSeekToFrame@4");
       kailleraPlaybackGetTotalFramesF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraPlaybackGetTotalFrames@0");
@@ -1710,6 +1733,7 @@ static void PlaybackTogglePause(void) {
    if (runloop_st->flags & RUNLOOP_FLAG_PAUSED)
       command_event(CMD_EVENT_UNPAUSE, NULL);
    else {
+      kailleraPinCachedFrame(); /* before fast-forward goes off - see there */
       PlaybackSetFastForward(false); /* wouldn't make sense to still be fast-forwarding once paused */
       command_event(CMD_EVENT_PAUSE, NULL);
    }
@@ -1725,6 +1749,7 @@ static void RetryConnectTogglePause(void) {
    if (runloop_st->flags & RUNLOOP_FLAG_PAUSED)
       command_event(CMD_EVENT_UNPAUSE, NULL);
    else {
+      kailleraPinCachedFrame(); /* before fast-forward goes off - see there */
       PlaybackSetFastForward(false); /* wouldn't make sense to still be fast-forwarding once paused */
       command_event(CMD_EVENT_PAUSE, NULL);
       kailleraRetryConnectCaptureAndSendState();
@@ -2058,6 +2083,18 @@ static LRESULT CALLBACK PlaybackToolbarWndProc(HWND hwnd, UINT msg, WPARAM wp, L
    return DefWindowProc(hwnd, msg, wp, lp);
 }
 
+/* Where PlaybackToolbarPosition() last put the toolbar - false = put it there
+   again (and on top) on the next call. */
+static bool s_pb_toolbar_placed = false;
+static int  s_pb_toolbar_x      = 0;
+static int  s_pb_toolbar_y      = 0;
+
+/* Called every frame: moves the toolbar only when the game window moved.
+   Under Wine (Batocera) each SetWindowPos()/ShowWindow() of the toolbar is a
+   request to the X server, and the game window it covers changes how its
+   image reaches the screen - with the toolbar hidden and shown every frame,
+   fast-forward stayed at about normal speed (TIERES, Reconectar,
+   2026-11-30). */
 static void PlaybackToolbarPosition(HWND toolbar) {
    HWND game_hwnd;
    RECT game_rect;
@@ -2069,8 +2106,34 @@ static void PlaybackToolbarPosition(HWND toolbar) {
    {
       int x = game_rect.left + (game_rect.right - game_rect.left - PB_TOOLBAR_W) / 2;
       int y = game_rect.top + 20;
+      if (s_pb_toolbar_placed && x == s_pb_toolbar_x && y == s_pb_toolbar_y)
+         return;
+      s_pb_toolbar_placed = true;
+      s_pb_toolbar_x      = x;
+      s_pb_toolbar_y      = y;
       SetWindowPos(toolbar, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
    }
+}
+
+/* The buttons show the live pause/fast-forward state (which the keyboard
+   changes too) and the progress bar moves - repainted at most every
+   PB_TOOLBAR_REFRESH_MS, at once when pause/fast-forward change. Every frame
+   was hundreds of repaints a second in fast-forward. */
+#define PB_TOOLBAR_REFRESH_MS 100
+static void PlaybackToolbarRefresh(void) {
+   static DWORD last_paint = 0;
+   static int   last_state = -1;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   int   state = ((runloop_st->flags & RUNLOOP_FLAG_PAUSED)     ? 1 : 0)
+               | ((runloop_st->flags & RUNLOOP_FLAG_FASTMOTION) ? 2 : 0);
+   DWORD now   = GetTickCount();
+   if (s_pb_toolbar == NULL)
+      return;
+   if (state == last_state && now - last_paint < PB_TOOLBAR_REFRESH_MS)
+      return;
+   last_state = state;
+   last_paint = now;
+   InvalidateRect(s_pb_toolbar, NULL, FALSE);
 }
 
 static void PlaybackToolbarCreateTooltip(HWND toolbar) {
@@ -2127,14 +2190,17 @@ static void PlaybackToolbarEnsureCreated(void) {
    }
 }
 
+/* Called every frame too: only an actual change reaches the window (see
+   PlaybackToolbarPosition()). */
 static void PlaybackToolbarSetVisible(bool visible) {
    if (visible) {
       PlaybackToolbarEnsureCreated();
-      if (s_pb_toolbar) {
+      if (s_pb_toolbar && !IsWindowVisible(s_pb_toolbar)) {
+         s_pb_toolbar_placed = false; /* back in place and on top */
          PlaybackToolbarPosition(s_pb_toolbar);
          ShowWindow(s_pb_toolbar, SW_SHOWNOACTIVATE);
       }
-   } else if (s_pb_toolbar) {
+   } else if (s_pb_toolbar && IsWindowVisible(s_pb_toolbar)) {
       ShowWindow(s_pb_toolbar, SW_HIDE);
    }
 }
@@ -2255,8 +2321,15 @@ void kailleraPlaybackRewindTick(void) {
    /* WS_EX_TOPMOST floats the toolbar above EVERY window, not just
       RetroArch's - only actually show it while the game window is the
       foreground one, so alt-tabbing away doesn't leave it plastered over
-      whatever else the user switches to. */
-   PlaybackToolbarSetVisible(is_static_playback && GetForegroundWindow() == win32_get_window());
+      whatever else the user switches to.
+      In retry-connect the toolbar is kailleraRetryConnectToolbarTick()'s
+      (called right after this one): hiding it here only for that one to
+      show it again hid and showed it every frame - under Wine two X server
+      requests per frame, the game window covered and uncovered each time,
+      and the host's fast-forward at about normal speed (TIERES, Batocera,
+      2026-11-30). */
+   if (!kailleraRetryConnectActive())
+      PlaybackToolbarSetVisible(is_static_playback && GetForegroundWindow() == win32_get_window());
 
    if (!is_static_playback) {
       old_left_pressed = false;
@@ -2266,9 +2339,8 @@ void kailleraPlaybackRewindTick(void) {
       return;
    }
 
-   PlaybackToolbarPosition(s_pb_toolbar); /* cheap - tracks the game window moving/resizing */
-   if (s_pb_toolbar)
-      InvalidateRect(s_pb_toolbar, NULL, FALSE); /* Pause/FF button labels reflect live state, which can change from the keyboard too */
+   PlaybackToolbarPosition(s_pb_toolbar); /* tracks the game window moving/resizing */
+   PlaybackToolbarRefresh(); /* Pause/FF button labels reflect live state, which can change from the keyboard too */
 
    /* Esc = Stop, mirroring the toolbar's Stop button - safe to bind
       directly (bypassing the input-remapping system, same as Left/Enter
@@ -2400,6 +2472,235 @@ static void RetryConnectStartCountdown(void) {
    s_rc_last_announced_second = -1;
 }
 
+/* What the host's screen shows when it hands a state off. The peer loads the
+   state without running a frame (see ApplyRetryConnectStateReady()), so its
+   screen kept the last frame it ran itself - the replay's boot, black
+   (TIERES x JeffersonCoimbra test, 2026-11-30). The host's picture is
+   appended after the state bytes, the same way as watch_state_trailer_t: an
+   older peer gets the blob cut to its core_serialize_size() buffer
+   (kaillera-client copies min(size, capacity)) and never sees it, and an
+   older host sends none. Layout: [state][pixels, rows packed][trailer]. */
+#define RC_STATE_IMAGE_MAGIC 0x31474952 /* "RIG1" */
+#define RC_STATE_IMAGE_MAX   (8 * 1024 * 1024)
+typedef struct {
+   unsigned magic;
+   unsigned width;
+   unsigned height;
+   unsigned pix_fmt; /* enum retro_pixel_format */
+   unsigned bytes;   /* the pixels right before this trailer */
+} rc_state_image_t;
+
+/* Our own copy of the frame shown while paused (video_driver_cached_frame())
+   - frame_cache_data points at it, so it's only freed once replaced. */
+static void *s_pinned_frame = NULL;
+
+static size_t RetryConnectImageRowBytes(unsigned width, unsigned pix_fmt) {
+   return (size_t)width * (pix_fmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2);
+}
+
+/* Points the frame cache at a private copy of `height` rows of `row` bytes,
+   `pitch` apart in src. */
+static void PinFrame(const char *src, unsigned width, unsigned height,
+      size_t pitch, size_t row) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   char    *img = (char*)malloc(row * height);
+   unsigned y;
+   if (img == NULL)
+      return;
+   for (y = 0; y < height; y++)
+      memcpy(img + y * row, src + y * pitch, row);
+   video_st->frame_cache_data   = img;
+   video_st->frame_cache_width  = width;
+   video_st->frame_cache_height = height;
+   video_st->frame_cache_pitch  = row;
+   free(s_pinned_frame);
+   s_pinned_frame = img;
+}
+
+/* A pause right after fast-forward showed a black screen with Vulkan
+   (Batocera - offline too, and the released 0.16 as well, 2026-11-30):
+   pcsx_rearmed draws straight into the Vulkan driver's own texture
+   (RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER), which leaving
+   fast-forward recreates along with the swapchain, and the paused screen
+   kept showing that texture's new, empty memory. Called before a pause turns
+   fast-forward off, so the paused screen shows a copy instead. */
+void kailleraPinCachedFrame(void) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   size_t row;
+   if (  !video_st->frame_cache_data
+       || video_st->frame_cache_data == RETRO_HW_FRAME_BUFFER_VALID
+       || video_st->frame_cache_data == s_pinned_frame
+       || !video_st->frame_cache_width
+       || !video_st->frame_cache_height)
+      return;
+   row = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   if (row > video_st->frame_cache_pitch)
+      return;
+   PinFrame((const char*)video_st->frame_cache_data, video_st->frame_cache_width,
+         video_st->frame_cache_height, video_st->frame_cache_pitch, row);
+}
+
+/* Host: the bytes RetryConnectImageFill() appends - 0 if there's no
+   software frame to copy. */
+static size_t RetryConnectImageSize(void) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   size_t row;
+   if (  !video_st->frame_cache_data
+       || video_st->frame_cache_data == RETRO_HW_FRAME_BUFFER_VALID
+       || !video_st->frame_cache_width
+       || !video_st->frame_cache_height)
+      return 0;
+   row = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   if (row > video_st->frame_cache_pitch || row * video_st->frame_cache_height > RC_STATE_IMAGE_MAX)
+      return 0;
+   return row * video_st->frame_cache_height + sizeof(rc_state_image_t);
+}
+
+static void RetryConnectImageFill(char *dst) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   const char *src = (const char*)video_st->frame_cache_data;
+   size_t row      = RetryConnectImageRowBytes(video_st->frame_cache_width, video_st->pix_fmt);
+   rc_state_image_t t;
+   unsigned y;
+   for (y = 0; y < video_st->frame_cache_height; y++)
+      memcpy(dst + y * row, src + y * video_st->frame_cache_pitch, row);
+   t.magic   = RC_STATE_IMAGE_MAGIC;
+   t.width   = video_st->frame_cache_width;
+   t.height  = video_st->frame_cache_height;
+   t.pix_fmt = (unsigned)video_st->pix_fmt;
+   t.bytes   = (unsigned)(row * video_st->frame_cache_height);
+   memcpy(dst + t.bytes, &t, sizeof(t)); /* not necessarily aligned */
+}
+
+/* Peer: `extra` bytes after the state (image + trailer, if the host sent
+   one) - becomes the frame the paused loop keeps showing
+   (video_driver_cached_frame()) until the game runs again. */
+static void RetryConnectImageShow(const char *extra, size_t extra_size) {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   rc_state_image_t t;
+   size_t row;
+   if (extra_size < sizeof(t))
+      return;
+   memcpy(&t, extra + extra_size - sizeof(t), sizeof(t));
+   row = RetryConnectImageRowBytes(t.width, t.pix_fmt);
+   if (  t.magic != RC_STATE_IMAGE_MAGIC
+       || t.pix_fmt != (unsigned)video_st->pix_fmt
+       || !t.width || !t.height
+       || (size_t)t.bytes != extra_size - sizeof(t)
+       || row * t.height != (size_t)t.bytes)
+      return;
+   PinFrame(extra, t.width, t.height, row, row);
+}
+
+/* Reconectar's saved points ("ponto salvo" - kaillera-client's
+   kaillera_retryconnect.cpp). kaillera_sync.c's restore points take the
+   DLL's input count and the picture on screen when they're serialized; when
+   the game ends, the newest one every PC confirmed goes to the DLL, which
+   saves it. */
+int kailleraResumeMarkExternal(void) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   return kailleraResumePointMarkF ? kailleraResumePointMarkF() : -1;
+#else
+   return -1;
+#endif
+}
+
+/* The frame on screen, as [pixels][rc_state_image_t] (malloc'd), or NULL. */
+void *kailleraFrameImageCopy(size_t *size) {
+   size_t n = RetryConnectImageSize();
+   char  *img;
+   *size = 0;
+   if (!n || (img = (char*)malloc(n)) == NULL)
+      return NULL;
+   RetryConnectImageFill(img);
+   *size = n;
+   return img;
+}
+
+bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   if (!kailleraResumePointSaveF || state_size > 0x7FFFFFFF || image_size > 0x7FFFFFFF)
+      return false;
+   return kailleraResumePointSaveF(frame, state, (int)state_size,
+         image, (int)image_size) != 0;
+#else
+   return false;
+#endif
+}
+
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+/* Host: the match's saved point that matches the chosen replay, taken on the
+   replay's first frames (kailleraRetryConnectFrameTick() pauses for it) and
+   loaded from kailleraRetryConnectPauseTick() - paused, so no frame runs
+   between loading it and handing it to everyone. */
+static char *s_rc_resume_buf   = NULL;
+static int   s_rc_resume_size  = 0;
+static int   s_rc_resume_frame = 0;
+
+static void RetryConnectDropResumePoint(void) {
+   free(s_rc_resume_buf);
+   s_rc_resume_buf  = NULL;
+   s_rc_resume_size = 0;
+}
+
+/* true if there is one (s_rc_resume_*). */
+static bool RetryConnectTakeResumePoint(void) {
+   size_t state_size = core_serialize_size();
+   size_t cap        = state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t);
+   int    frame      = 0;
+   int    n;
+   RetryConnectDropResumePoint();
+   if (!state_size || !kailleraRetryConnectTakeResumePointF)
+      return false;
+   if ((s_rc_resume_buf = (char*)malloc(cap)) == NULL)
+      return false;
+   n = kailleraRetryConnectTakeResumePointF(s_rc_resume_buf, (int)cap, (int)state_size, &frame);
+   if (n < (int)state_size) {
+      RetryConnectDropResumePoint();
+      return false;
+   }
+   s_rc_resume_size  = n;
+   s_rc_resume_frame = frame;
+   return true;
+}
+
+static void RetryConnectApplyResumePoint(void) {
+   size_t state_size = core_serialize_size();
+   retro_ctx_serialize_info_t info;
+   char msg[256];
+
+   if (!s_rc_resume_buf)
+      return;
+   if (!kailleraRetryConnectCanControl() || (size_t)s_rc_resume_size < state_size) {
+      RetryConnectDropResumePoint();
+      return;
+   }
+   info.data_const = s_rc_resume_buf;
+   info.data       = NULL;
+   info.size       = state_size;
+   if (!core_unserialize(&info)) {
+      runloop_msg_queue_push("Reconectar: falha ao carregar o ponto salvo da partida - use o avanco rapido.",
+            1, 8 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      RetryConnectDropResumePoint();
+      return;
+   }
+   kailleraRetryConnectSeekLocal(s_rc_resume_frame);
+   RetryConnectImageShow(s_rc_resume_buf + state_size, (size_t)s_rc_resume_size - state_size);
+   /* To everyone, exactly like a pause (the picture too). */
+   kailleraRetryConnectUploadState(s_rc_resume_buf, s_rc_resume_size);
+   {
+      int at    = s_rc_resume_frame / 60;
+      int total = kailleraRetryConnectGetTotalFrames();
+      int left  = total > s_rc_resume_frame ? (total - s_rc_resume_frame) / 60 : 0;
+      snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
+            "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+   }
+   runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   RetryConnectDropResumePoint();
+}
+#endif
+
 /* With reload_locally, the host also loads the exact blob it just sent back
    into its own core - used for the final capture right before go-live (see
    TickRetryConnectSequence()). Otherwise the host would resume live play from
@@ -2413,7 +2714,8 @@ static void RetryConnectCaptureAndSendState(bool reload_locally) {
    /* no-op - see kailleraRetryConnectCanControl() above */
 #else
    size_t state_size = core_serialize_size();
-   void  *state_buf  = state_size ? malloc(state_size) : NULL;
+   size_t image_size = state_size ? RetryConnectImageSize() : 0;
+   void  *state_buf  = state_size ? malloc(state_size + image_size) : NULL;
 
    if (state_buf != NULL) {
       retro_ctx_serialize_info_t info;
@@ -2421,7 +2723,10 @@ static void RetryConnectCaptureAndSendState(bool reload_locally) {
       info.data_const = NULL;
       info.size       = state_size;
       if (core_serialize(&info)) {
-         kailleraRetryConnectUploadState(state_buf, (int)state_size);
+         /* the picture on screen now - see rc_state_image_t */
+         if (image_size)
+            RetryConnectImageFill((char*)state_buf + state_size);
+         kailleraRetryConnectUploadState(state_buf, (int)(state_size + image_size));
          if (reload_locally) {
             retro_ctx_serialize_info_t load;
             load.data_const = state_buf;
@@ -2458,19 +2763,22 @@ static void ApplyRetryConnectStateReady(void) {
       return;
    }
 
-   state_buf = malloc(state_size);
+   /* room for the host's picture after the state - see rc_state_image_t */
+   state_buf = malloc(state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t));
    if (state_buf == NULL) {
       command_event(CMD_EVENT_PAUSE, NULL);
       return;
    }
 
-   n = kailleraRetryConnectDownloadState(state_buf, (int)state_size, NULL);
-   if (n > 0 && (size_t)n == state_size) {
+   n = kailleraRetryConnectDownloadState(state_buf,
+         (int)(state_size + RC_STATE_IMAGE_MAX + sizeof(rc_state_image_t)), NULL);
+   if (n > 0 && (size_t)n >= state_size) {
       retro_ctx_serialize_info_t info;
       info.data_const = state_buf;
       info.data       = NULL;
-      info.size       = (size_t)n;
+      info.size       = state_size;
       core_unserialize(&info);
+      RetryConnectImageShow((const char*)state_buf + state_size, (size_t)n - state_size);
       free(state_buf);
       command_event(CMD_EVENT_PAUSE, NULL);
       return;
@@ -2589,8 +2897,10 @@ static DWORD s_peer_initial_pause_deadline = 0;
    auto-pauses this many frames before the end (exactly like pressing Pause:
    stops fast-forward, syncs everyone to this frame), and again on every try
    to play on from inside that stretch - only Rebobinar or Selecionar (go
-   live) get out of it. ~30s at 60fps. */
-#define RETRYCONNECT_END_GUARD_FRAMES (30 * 60)
+   live) get out of it. 1 s at 60fps: it was 30 s, and a goal scored in the
+   match's last seconds was left out of the resumed match (Walter,
+   2026-11-30). */
+#define RETRYCONNECT_END_GUARD_FRAMES 60
 
 static void RetryConnectEndGuardTick(void) {
    int total, frame_index;
@@ -2625,14 +2935,38 @@ void kailleraRetryConnectFrameTick() {
       kaillera_retryconnect_host_select()) is timed to land around the same
       moment this fires. */
    {
-      static bool was_active = false;
+      static bool was_active    = false;
+      static bool resume_asked  = false;
+      static long seen_game     = -1;
       bool now_active = kailleraRetryConnectActive();
+      /* A new game starts from scratch. This only ran during a game, so an
+         attempt that ended before going live left was_active set - and the
+         peer of the next attempt never paused (TIERES x JeffersonCoimbra,
+         2026-11-30) - and possibly a go-live sequence half run. */
+      if (seen_game != s_kaillera_game_serial) {
+         seen_game                     = s_kaillera_game_serial;
+         was_active                    = false;
+         resume_asked                  = false;
+         s_peer_initial_pause_deadline = 0;
+         s_rc_seq                      = RC_SEQ_NONE;
+         s_rc_neutral_input_until      = 0;
+         RetryConnectDropResumePoint();
+      }
       if (now_active && !was_active && !kailleraRetryConnectCanControl()) {
          s_peer_initial_pause_deadline = GetTickCount() + RETRYCONNECT_PEER_INITIAL_PLAY_MS;
          if (s_peer_initial_pause_deadline == 0)
             s_peer_initial_pause_deadline = 1;
       }
       was_active = now_active;
+      /* Host: the match's saved point, if this PC has one for this replay -
+         asked once the core has run a couple of frames, then pause; it's
+         loaded and handed to everyone from kailleraRetryConnectPauseTick(). */
+      if (     now_active && !resume_asked && current_core_frame >= 3
+            && kailleraRetryConnectCanControl()) {
+         resume_asked = true;
+         if (RetryConnectTakeResumePoint())
+            command_event(CMD_EVENT_PAUSE, NULL);
+      }
    }
    if (s_peer_initial_pause_deadline != 0 &&
          (LONG)(GetTickCount() - s_peer_initial_pause_deadline) >= 0) {
@@ -2688,6 +3022,11 @@ void kailleraRetryConnectPauseTick() {
    if (kailleraRetryConnectPollF == NULL)
       return;
 
+   /* The saved point taken on the replay's first frames (host) - see
+      kailleraRetryConnectFrameTick(). */
+   if (s_rc_resume_buf)
+      RetryConnectApplyResumePoint();
+
    /* Enter (commit to this point) - host only, only while actually paused
       (this function only runs from RUNLOOP_STATE_PAUSE, so we know we are).
       No native RetroArch hotkey exists for this, so it's a direct key check
@@ -2730,8 +3069,22 @@ void kailleraRetryConnectToolbarTick(void) {
    /* no-op - see kailleraRetryConnectCanControl() above */
 #else
    static bool was_active = false;
+   static long seen_game  = -1;
    bool now_active = kailleraRetryConnectActive();
    bool can_control = now_active && kailleraRetryConnectCanControl();
+
+   /* A new game: the previous one may have ended mid-attempt (this only runs
+      during a game, so was_active stayed set) - its checkpoints and toolbar go
+      now, and the transition below runs again for this game's own attempt. */
+   if (seen_game != s_kaillera_game_serial) {
+      seen_game = s_kaillera_game_serial;
+      if (was_active) {
+         RetryConnectCheckpointReset();
+         if (!now_active)
+            PlaybackToolbarSetVisible(false);
+      }
+      was_active = false;
+   }
 
    if (now_active != was_active) {
       /* New session (or the previous one just ended) - old checkpoints
@@ -2749,8 +3102,7 @@ void kailleraRetryConnectToolbarTick(void) {
    PlaybackToolbarSetVisible(GetForegroundWindow() == win32_get_window());
 
    PlaybackToolbarPosition(s_pb_toolbar);
-   if (s_pb_toolbar)
-      InvalidateRect(s_pb_toolbar, NULL, FALSE); /* Pause/FF/progress reflect live state, which can change from the keyboard too */
+   PlaybackToolbarRefresh(); /* Pause/FF/progress reflect live state, which can change from the keyboard too */
 
    if (can_control) {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
@@ -2789,6 +3141,10 @@ void EndKailleraGame() {
 #endif
       command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
+      /* The replay toolbar is only hidden by the per-frame ticks, which stop
+         with the game - a Reconectar attempt ended by a Drop (or the room
+         closing) left it over the empty window. */
+      PlaybackToolbarSetVisible(false);
       /* Core unloaded, card files closed: the DLL can send the online
          memory cards back (no-op for any other game). */
       if (kailleraMemcardFinishF != NULL)

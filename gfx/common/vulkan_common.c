@@ -203,29 +203,37 @@ static void vulkan_emulated_mailbox_loop(void *userdata)
       mailbox->flags &= ~VK_MAILBOX_FLAG_REQUEST_ACQUIRE;
       slock_unlock(mailbox->lock);
 
-      mailbox->result          = vkAcquireNextImageKHR(
-            mailbox->device, mailbox->swapchain, UINT64_MAX,
-            VK_NULL_HANDLE, fence, &mailbox->index);
-#ifdef ANDROID
-      /* VK_SUBOPTIMAL_KHR can be returned on Android 10
-       * when prerotate is not dealt with.
-       * This is not an error we need to care about,
-       * and we'll treat it as SUCCESS. */
-      if (mailbox->result == VK_SUBOPTIMAL_KHR)
-         mailbox->result = VK_SUCCESS;
-#endif
-      if (mailbox->result == VK_SUCCESS)
       {
-         vkWaitForFences(mailbox->device, 1, &fence, true, UINT64_MAX);
+         uint32_t index = 0;
+         VkResult res   = vkAcquireNextImageKHR(
+               mailbox->device, mailbox->swapchain, UINT64_MAX,
+               VK_NULL_HANDLE, fence, &index);
+         /* VK_SUBOPTIMAL_KHR can be returned on Android 10
+          * when prerotate is not dealt with - and by Mesa's X11 WSI
+          * (Linux/Wine, e.g. Batocera) whenever the window and the
+          * swapchain sizes differ. The image IS acquired and the fence
+          * will signal, so it's not an error: treat it as SUCCESS, as the
+          * non-mailbox path in vulkan_acquire_next_image() already does. */
+         if (res == VK_SUBOPTIMAL_KHR)
+            res = VK_SUCCESS;
+         if (res == VK_SUCCESS)
+            vkWaitForFences(mailbox->device, 1, &fence, true, UINT64_MAX);
          vkResetFences(mailbox->device, 1, &fence);
 
+         /* Always answer the request - an error too. Only a success used to
+          * set ACQUIRED: after a failed acquire the request stayed pending,
+          * so vulkan_emulated_mailbox_acquire_next_image_blocking() (leaving
+          * fast-forward, i.e. vsync on again) asked nothing new and waited
+          * for ACQUIRED forever, while this thread waited for a request -
+          * RetroArch frozen (TIERES RetroArch on Batocera, 2026-11-30). Both
+          * callers already handle an error result (new swapchain). */
          slock_lock(mailbox->lock);
+         mailbox->result = res;
+         mailbox->index  = index;
          mailbox->flags |= VK_MAILBOX_FLAG_ACQUIRED;
          scond_signal(mailbox->cond);
          slock_unlock(mailbox->lock);
       }
-      else
-         vkResetFences(mailbox->device, 1, &fence);
    }
 
    vkDestroyFence(mailbox->device, fence, NULL);

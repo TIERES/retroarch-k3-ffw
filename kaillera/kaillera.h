@@ -162,6 +162,22 @@ bool kailleraRetryConnectSuppressLocalInput();
    the caller is expected to have already gated this itself). */
 void kailleraRetryConnectCaptureAndSendState();
 
+/* Call right before a pause turns fast-forward off (Reconectar host, replay
+   playback): the paused screen keeps a copy of the last frame instead of the
+   video driver's own texture, which leaving fast-forward recreates - with
+   Vulkan the pause right after fast-forward was black (kaillera.c). */
+void kailleraPinCachedFrame(void);
+
+/* Reconectar's saved points (kaillera_sync.c's restore points, kept by the
+   DLL so a Reconectar can open the replay right there): the DLL's input
+   count, to take right after serializing one (-1: no such DLL); the frame on
+   screen as [pixels][trailer] (malloc'd, NULL if none); and the hand-off of
+   a point every PC confirmed (`frame` = that count). */
+int  kailleraResumeMarkExternal(void);
+void *kailleraFrameImageCopy(size_t *size);
+bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size);
+
 /* Host-only: uploads `data`/`size` (a core_serialize() blob, taken the
    instant fast-forward stops - see the pause hotkey block, runloop.c) to the
    community server and, on success, notifies every other player
