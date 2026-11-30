@@ -2348,6 +2348,12 @@ static struct
    unsigned run_phase;      /* the phase + 1 the clock was last seen running in (0 = none) */
    unsigned drop_frame;     /* WE4: the ball stopped without the referee's whistle, since (0 = not) */
    bool     so_seen;        /* this match reached the shootout (its score is sent from then on) */
+   /* The penalty mode (the 2nd item of the match menu - WE2002's "PENALTI"):
+      a match that starts in the shootout (map->phase 4 at its kickoff, the
+      clock set when the kickers' screen opens, never running). Its result is
+      the shootout's, as a match's; "mode":"pk" goes to WE Camp. */
+   bool     pk_mode;
+   unsigned prev_state;     /* map->state, the last sample (the penalty mode's Repeat) */
    /* map->cards / map->injuries: the cards and injuries of this match, each
       with the minute it was first seen (the RAM only has each player's
       current card and the injured players) - ksync_live_events(). */
@@ -3102,6 +3108,13 @@ static bool ksync_live_json(const uint8_t *ram, const uint8_t *st, const ksync_w
       n += snprintf(out + n, cap - n, "\"setup\":%u,", ksync_live.card);
    if (ksync_live.whistle && n > 0 && (size_t)n < cap)
       n += snprintf(out + n, cap - n, "\"whistle\":%u,", ksync_live.whistle);
+   /* The match's settings in the game (extra time 1, golden goal 2,
+      penalties 4 - copied at the match's load) and the penalty mode: WE Camp
+      checks a knockout tie's decider was played as the championship asks. */
+   if (map->settings && n > 0 && (size_t)n < cap)
+      n += snprintf(out + n, cap - n, "\"settings\":%u,", ram[map->settings] & 7u);
+   if (ksync_live.pk_mode && n > 0 && (size_t)n < cap)
+      n += snprintf(out + n, cap - n, "\"mode\":\"pk\",");
    if (n > 0 && (size_t)n < cap)
       n += snprintf(out + n, cap - n, "\"teams\":[");
 
@@ -3226,6 +3239,7 @@ static void ksync_live_start(const uint8_t *ram, const uint8_t *st, const ksync_
    }
    ksync_live.active       = true;
    ksync_live.so_seen      = false;
+   ksync_live.pk_mode      = map->phase && map->state && ksync_live_b(ram, st, map->phase) == 4;
    ksync_live.pk_started   = false;
    ksync_live.pk_armed     = false;
    ksync_live.pk_ok        = false;
@@ -3457,6 +3471,14 @@ static void ksync_live_sample(const uint8_t *ram, size_t size, const uint8_t *sc
          else
             ksync_live_start(ram, st, map, frame, clock);
       }
+      /* The penalty mode's Repeat (pk_mode): the shootout starts over - its
+         state back from the referee's end, the score at 0, the clock (set
+         when the first one began) not moving: a new match, another card.
+         (Checked in the harness on WE2002, the Repeat of the menu after it.) */
+      else if (!ksync_live.active && map->phase && map->state && phase == 4 && ksync_live.prev_phase == 4
+            && ksync_live.prev_state == WE_STATE_OVER && state != WE_STATE_OVER
+            && ksync_live_b(ram, st, map->pens) == 0 && ksync_live_b(ram, st, map->pens + 1) == 0)
+         ksync_live_start(ram, st, map, frame, clock >= KSYNC_LIVE_MIN_KICKOFF ? clock : 18000);
       /* WE3: a match's formation (map->in_match going to 1) sets the clock -
          which may not jump much: after a match left from the pause menu it
          went on counting down in the menus. */
@@ -3671,6 +3693,7 @@ static void ksync_live_sample(const uint8_t *ram, size_t size, const uint8_t *sc
    ksync_live.prev_clock    = clock;
    ksync_live.prev_in_play  = in_play;
    ksync_live.prev_in_match = in_match;
+   ksync_live.prev_state    = state;
    if (!ksync_live.active)
       return;
    if (map->cards[0] || map->injuries)
@@ -3683,6 +3706,10 @@ static void ksync_live_sample(const uint8_t *ram, size_t size, const uint8_t *sc
       the clock set. */
    if (map->state && !ksync_live.whistle && state == 1)
       ksync_live.whistle = frame;
+   /* The penalty mode has no ball in play: its shootout is under way from
+      the kickers' screen (the clock set) on. */
+   if (ksync_live.pk_mode && !ksync_live.whistle)
+      ksync_live.whistle = ksync_live.kickoff ? ksync_live.kickoff : frame;
    if (!final && !final_before && (map->state
          ? (!ksync_live.whistle || frame - ksync_live.whistle < KSYNC_LIVE_GRACE_FRAMES)
          : (ksync_live.kickoff && frame - ksync_live.kickoff < KSYNC_LIVE_GRACE_FRAMES)))
