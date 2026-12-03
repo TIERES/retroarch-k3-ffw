@@ -3122,7 +3122,7 @@ static void ksync_live_events(const uint8_t *ram, const uint8_t *st, const ksync
       {
          /* (a red-cross injury's bit isn't a card - a player hurt and then
             booked kept no card at all when it counted as garbage below) */
-         unsigned v    = ram[map->cards[side] + i] & (map->injuries ? ~KSYNC_CARD_HURT_OUT : ~0u);
+         unsigned v    = ram[map->cards[side] + i] & (map->injuries ? ~(unsigned)KSYNC_CARD_HURT_OUT : ~0u);
          /* A second yellow means a first one before it. */
          unsigned want = ((v & 3) ? KSYNC_CARD_YELLOW : 0) | (v & KSYNC_CARD_SECOND) | (v & KSYNC_CARD_RED);
          unsigned add  = want & ~ksync_live.card_bits[side][i];
