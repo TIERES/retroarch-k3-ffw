@@ -2455,6 +2455,9 @@ static int   s_rc_seq = RC_SEQ_NONE;
 static DWORD s_rc_seq_deadline = 0;
 static DWORD s_rc_neutral_input_until = 0;
 static int   s_rc_last_announced_second = -1;
+/* Peer: when its first few seconds of the replay end and it pauses on its own
+   (see kailleraRetryConnectFrameTick()) - 0 when none is pending. */
+static DWORD s_peer_initial_pause_deadline = 0;
 
 bool kailleraRetryConnectSuppressLocalInput() {
 #if defined(N02_WIN32) || defined(N02_LINUX)
@@ -2858,6 +2861,12 @@ static void TickRetryConnectSequence(void) {
    can arrive while we're in either state, and both need to react the same
    way once it does. */
 static void DispatchRetryConnectAction(int action) {
+   /* The host drives the pauses from here on, so the peer's own pause after
+      its first seconds is moot. Left armed, it fired on the first live frame
+      after the countdown: the host's saved point (STATE_READY) paused the peer
+      ~1 s in, before those 5 s, and the peer stopped again right after going
+      live while the host played on (TIERES x MTGAMESS, 2026-12-03). */
+   s_peer_initial_pause_deadline = 0;
    switch (action) {
    case RC_ACTION_PAUSE:
       command_event(CMD_EVENT_PAUSE, NULL);
@@ -2887,7 +2896,6 @@ static void DispatchRetryConnectAction(int action) {
    reacts to the host regardless of whether it happens to be paused already
    when the message shows up. */
 #define RETRYCONNECT_PEER_INITIAL_PLAY_MS 5000
-static DWORD s_peer_initial_pause_deadline = 0;
 
 /* The host must not play the group replay to its very end: past the last
    recorded frame there's no match left to resume (kaillera-client just
@@ -2958,6 +2966,9 @@ void kailleraRetryConnectFrameTick() {
             s_peer_initial_pause_deadline = 1;
       }
       was_active = now_active;
+      /* Live (or never a replay): that pause belongs to the replay only. */
+      if (!now_active)
+         s_peer_initial_pause_deadline = 0;
       /* Host: the match's saved point, if this PC has one for this replay -
          asked once the core has run a couple of frames, then pause; it's
          loaded and handed to everyone from kailleraRetryConnectPauseTick(). */
