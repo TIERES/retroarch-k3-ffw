@@ -5304,6 +5304,11 @@ void runloop_msg_queue_push(const char *msg,
 #endif
    runloop_state_t *runloop_st    = &runloop_state;
 
+   /* Kaillera: a Reconectar's start shows only its countdown - the rest
+      waits (see kailleraOsdHold()). */
+   if (kailleraOsdHold(msg, prio, duration, flush, (int)icon, (int)category))
+      return;
+
    RUNLOOP_MSG_QUEUE_LOCK(runloop_st);
 #ifdef HAVE_ACCESSIBILITY
    if (is_accessibility_enabled(

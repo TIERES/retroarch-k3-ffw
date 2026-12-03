@@ -6186,7 +6186,7 @@ int16_t input_driver_state_wrapper(unsigned port, unsigned device,
 
       }
 
-      if (current_core_frame <= INIT_FRAMES)
+      if (current_core_frame <= INIT_FRAMES && !kailleraInputMaskOff)
          result = 0;
 
       //kaillera_buttons_write = 0; //dirty hack for N64 30fps

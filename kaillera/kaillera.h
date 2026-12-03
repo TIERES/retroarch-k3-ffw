@@ -14,6 +14,16 @@
 
 #define INIT_FRAMES 120
 
+/* input_state() gives the core neutral input for the game's first
+   INIT_FRAMES frames (current_core_frame) - every machine starts at frame 0,
+   so they all mask the same frames. A Reconectar goes live after a different
+   number of replay frames on each PC (the host 3, the others ~100), and the
+   host went on masking input the others already applied: whoever held a
+   button at the release desynced the match (TUTORIAL x TIERES, 2026-12-03 -
+   reproduced exactly with the harness). True from the go-live on, on every
+   PC: no mask after it (kailleraGameCallback() clears it). */
+extern bool kailleraInputMaskOff;
+
 #define COMMAND_SAVE_STATE 1
 #define COMMAND_LOAD_STATE 2
 #define COMMAND_RESET 3
@@ -99,6 +109,14 @@ bool kailleraRetryConnectCanControl();
    the fast-forward hotkey block, runloop.c), while solo playback keeps
    fast-forwarding freely for whoever's watching. */
 bool kailleraRetryConnectActive();
+
+/* A Reconectar's start shows only the countdown: runloop_msg_queue_push()
+   asks this first, and a message it holds (true) isn't shown now - see
+   kaillera.c. icon/category: enum message_queue_icon/_category.
+   kailleraOsdReleaseAll(): the game ended, show whatever is held. */
+bool kailleraOsdHold(const char *msg, unsigned prio, unsigned duration,
+      bool flush, int icon, int category);
+void kailleraOsdReleaseAll(void);
 
 /* Call when the local user (already confirmed to be the host via
    kailleraRetryConnectCanControl() above) presses native Pause/Resume, or
