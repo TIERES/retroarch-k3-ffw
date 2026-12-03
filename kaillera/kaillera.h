@@ -14,6 +14,16 @@
 
 #define INIT_FRAMES 120
 
+/* input_state() gives the core neutral input for the game's first
+   INIT_FRAMES frames (current_core_frame) - every machine starts at frame 0,
+   so they all mask the same frames. A Reconectar goes live after a different
+   number of replay frames on each PC (the host 3, the others ~100), and the
+   host went on masking input the others already applied: whoever held a
+   button at the release desynced the match (TUTORIAL x TIERES, 2026-12-03 -
+   reproduced exactly with the harness). True from the go-live on, on every
+   PC: no mask after it (kailleraGameCallback() clears it). */
+extern bool kailleraInputMaskOff;
+
 #define COMMAND_SAVE_STATE 1
 #define COMMAND_LOAD_STATE 2
 #define COMMAND_RESET 3

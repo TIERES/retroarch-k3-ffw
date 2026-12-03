@@ -78,6 +78,9 @@ extern int (WINAPI* kailleraGetMemcardModeF)();
    going live left them as they were (see kailleraRetryConnectFrameTick()). */
 static volatile long s_kaillera_game_serial = 0;
 
+/* See kaillera.h. */
+bool kailleraInputMaskOff = false;
+
 /* A Reconectar starts showing only the countdown (Walter, 2026-12-03): every
    message pushed meanwhile - the room's chat and the DLL's "WE Camp" notices,
    the sync check, the saved point's - is held here instead of going on
@@ -182,6 +185,7 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
       kNumPlayers = MAX_INPUTS;
 
    s_kaillera_game_serial++; /* only this callback writes it */
+   kailleraInputMaskOff = false; /* a game starts masked, on every PC */
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* A Reconectar: only the countdown on screen until it goes live - see
@@ -3079,6 +3083,10 @@ static void TickRetryConnectSequence(void) {
                s_rc_neutral_input_until = 1;
             command_event(CMD_EVENT_UNPAUSE, NULL);
             kailleraRetryConnectRefreshPlaybackMode();
+            /* No game-start input mask from here on, on every PC alike - it
+               counted the replay frames, a different number on each (see
+               kaillera.h). */
+            kailleraInputMaskOff = true;
             /* Host and peers reach this with no frame run since loading the
                same state - start the RAM desync detector counting from here. */
             kailleraSyncRetryConnectGoLive();
