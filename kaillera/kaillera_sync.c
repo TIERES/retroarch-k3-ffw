@@ -1231,6 +1231,10 @@ void kailleraSyncGameEnd(void)
    /* Reconectar's saved point - before the points are dropped below. */
    ksync_resume_point_save();
 
+   /* A Reconectar that ended before going live: its held messages (a Drop,
+      say) go on screen now. */
+   kailleraOsdReleaseAll();
+
    KSYNC_LOCK();
    if (ksync_digest_enabled && ksync_snaps_taken)
       snprintf(summary[summary_count++], sizeof(summary[0]),

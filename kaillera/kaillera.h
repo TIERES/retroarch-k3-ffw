@@ -100,6 +100,14 @@ bool kailleraRetryConnectCanControl();
    fast-forwarding freely for whoever's watching. */
 bool kailleraRetryConnectActive();
 
+/* A Reconectar's start shows only the countdown: runloop_msg_queue_push()
+   asks this first, and a message it holds (true) isn't shown now - see
+   kaillera.c. icon/category: enum message_queue_icon/_category.
+   kailleraOsdReleaseAll(): the game ended, show whatever is held. */
+bool kailleraOsdHold(const char *msg, unsigned prio, unsigned duration,
+      bool flush, int icon, int category);
+void kailleraOsdReleaseAll(void);
+
 /* Call when the local user (already confirmed to be the host via
    kailleraRetryConnectCanControl() above) presses native Pause/Resume, or
    Enter to go live - relays it to every other player via the DLL, tagged

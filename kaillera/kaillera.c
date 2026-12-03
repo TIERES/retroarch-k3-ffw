@@ -31,6 +31,9 @@ static pthread_t threadk;
 #include "file/file_path.h" /* path_is_valid/fill_pathname_basedir - same fallback's folder search */
 #include "core_info.h" /* core_info_get_list - same fallback's core lookup */
 #include <encodings/utf.h> /* utf8_to_utf16_string_alloc - KailleraMessageBox() with accents */
+#if defined(HAVE_GFX_WIDGETS)
+#include "gfx/gfx_widgets.h" /* gfx_widget_set_generic_message - Reconectar's countdown */
+#endif
 
  
 bool kailleraInitialised;
@@ -75,6 +78,94 @@ extern int (WINAPI* kailleraGetMemcardModeF)();
    going live left them as they were (see kailleraRetryConnectFrameTick()). */
 static volatile long s_kaillera_game_serial = 0;
 
+/* A Reconectar starts showing only the countdown (Walter, 2026-12-03): every
+   message pushed meanwhile - the room's chat and the DLL's "WE Camp" notices,
+   the sync check, the saved point's - is held here instead of going on
+   screen. RetroArch shows 4 messages at a time and queues the rest, so the
+   countdown's numbers waited behind them and showed late, the game already
+   running. When the countdown ends (KOsdRelease(false)) plain info is
+   dropped (it's in the Kaillera window's chat anyway) and the rest - the sync
+   check's result, warnings, errors - goes on screen. A Reconectar that turns
+   out manual (no saved point: the host fast-forwards and presses Enter) or
+   ends before going live shows everything held, late (KOsdRelease(true)).
+   The chat arrives on the DLL's thread, hence the lock. */
+#define KOSD_HOLD_MAX      24
+#define KOSD_HOLD_LIMIT_MS 60000 /* safety net: never hold longer than this */
+typedef struct {
+   char *msg;
+   unsigned prio;
+   unsigned duration;
+   bool flush;
+   int icon;
+   int category;
+} kosd_held_t;
+static SRWLOCK     s_kosd_lock    = SRWLOCK_INIT;
+static bool        s_kosd_holding = false;
+static bool        s_kosd_bypass  = false; /* main thread: our own countdown */
+static DWORD       s_kosd_since   = 0;
+static kosd_held_t s_kosd_held[KOSD_HOLD_MAX];
+static int         s_kosd_count   = 0;
+
+bool kailleraOsdHold(const char *msg, unsigned prio, unsigned duration,
+      bool flush, int icon, int category) {
+   bool held = false;
+   if (!s_kosd_holding || s_kosd_bypass || msg == NULL)
+      return false;
+   AcquireSRWLockExclusive(&s_kosd_lock);
+   if (s_kosd_holding) {
+      held = true;
+      if (s_kosd_count < KOSD_HOLD_MAX) {
+         kosd_held_t *h = &s_kosd_held[s_kosd_count];
+         if ((h->msg = strdup(msg)) != NULL) {
+            h->prio     = prio;
+            h->duration = duration;
+            h->flush    = flush;
+            h->icon     = icon;
+            h->category = category;
+            s_kosd_count++;
+         }
+      }
+   }
+   ReleaseSRWLockExclusive(&s_kosd_lock);
+   return held;
+}
+
+static bool KOsdHolding(void) {
+   return s_kosd_holding;
+}
+
+static void KOsdHoldBegin(void) {
+   AcquireSRWLockExclusive(&s_kosd_lock);
+   s_kosd_holding = true;
+   s_kosd_since   = GetTickCount();
+   ReleaseSRWLockExclusive(&s_kosd_lock);
+}
+
+/* all: everything held goes on screen; otherwise only what isn't plain info. */
+static void KOsdRelease(bool all) {
+   kosd_held_t held[KOSD_HOLD_MAX];
+   int n, i;
+   AcquireSRWLockExclusive(&s_kosd_lock);
+   s_kosd_holding = false;
+   n = s_kosd_count;
+   memcpy(held, s_kosd_held, n * sizeof(held[0]));
+   s_kosd_count = 0;
+   ReleaseSRWLockExclusive(&s_kosd_lock);
+   for (i = 0; i < n; i++) {
+      if (all || held[i].category != MESSAGE_QUEUE_CATEGORY_INFO)
+         runloop_msg_queue_push(held[i].msg, held[i].prio, held[i].duration,
+               held[i].flush, NULL, (enum message_queue_icon)held[i].icon,
+               (enum message_queue_category)held[i].category);
+      free(held[i].msg);
+   }
+}
+
+/* The game ended (kailleraSyncGameEnd()): nothing stays held. */
+void kailleraOsdReleaseAll(void) {
+   if (s_kosd_holding || s_kosd_count)
+      KOsdRelease(true);
+}
+
 
 #if defined(N02_WIN32) || defined(N02_LINUX)
 static int N02CCNV nGameLoad(char* game, int player, int numPlayers, int gameplayType)
@@ -91,6 +182,14 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
       kNumPlayers = MAX_INPUTS;
 
    s_kaillera_game_serial++; /* only this callback writes it */
+
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   /* A Reconectar: only the countdown on screen until it goes live - see
+      kailleraOsdHold(). */
+   kailleraOsdReleaseAll(); /* a previous game's, if any */
+   if (kailleraRetryConnectActive())
+      KOsdHoldBegin();
+#endif
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* kailleraIsPlaybackModeF is only ever non-NULL here (see LoadKaillera()
@@ -2477,6 +2576,28 @@ bool kailleraRetryConnectSuppressLocalInput() {
 #endif
 }
 
+/* One number of the go-live countdown. The notifications RetroArch stacks
+   (4 at a time, the rest queued) showed it late behind other messages, the
+   game already running (Walter, 2026-12-03) - so it's the single bar at the
+   bottom (gfx_widget_set_generic_message()), its text replaced in place, on
+   screen exactly when it's due. Each number stays until the next replaces
+   it; the last one fades out right as the countdown ends, when the game
+   runs again. */
+static void RetryConnectCountdownShow(int seconds) {
+   char msg[64];
+   snprintf(msg, sizeof(msg), "A partida iniciara em %d...", seconds);
+#if defined(HAVE_GFX_WIDGETS)
+   if (dispwidget_get_ptr()->active) {
+      gfx_widget_set_generic_message(msg, seconds > 1
+            ? 1200 : 1000 - MSG_QUEUE_ANIMATION_DURATION);
+      return;
+   }
+#endif
+   s_kosd_bypass = true; /* ours: not held */
+   runloop_msg_queue_push(msg, 0, 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   s_kosd_bypass = false;
+}
+
 static void RetryConnectStartCountdown(void) {
    s_rc_seq = RC_SEQ_COUNTDOWN;
    s_rc_seq_deadline = GetTickCount() + RETRYCONNECT_COUNTDOWN_MS;
@@ -2498,6 +2619,50 @@ static void RetryConnectStartCountdown(void) {
 static int   s_rc_auto_frame = -1;
 static DWORD s_rc_auto_since = 0;
 static bool  s_rc_auto_hint  = false;
+
+/* A STATE_READY that arrived during a frame (kailleraRetryConnectFrameTick())
+   waits for the pause to be loaded - see DispatchRetryConnectAction(). */
+static bool s_rc_state_ready_pending = false;
+
+/* Host with no saved point of its own: how long the start stays quiet
+   (kailleraOsdHold()) waiting for another player's PC to send one, before
+   it's taken as a manual Reconectar (fast-forward + Enter). */
+#define RETRYCONNECT_QUIET_HOST_MS 6000
+
+/* The quiet start is over without going live by itself - manual
+   (fast-forward + Enter), an older version, or the attempt ended: what was
+   held goes on screen. */
+static void RetryConnectQuietEnd(void) {
+   if (KOsdHolding())
+      KOsdRelease(true);
+}
+
+/* From both ticks: when the quiet start turns out not to be one. */
+static void RetryConnectQuietTick(void) {
+   DWORD held_ms;
+   if (!KOsdHolding())
+      return;
+   held_ms = GetTickCount() - s_kosd_since;
+   if (held_ms >= KOSD_HOLD_LIMIT_MS) {
+      RetryConnectQuietEnd();
+      return;
+   }
+   /* Counting down: ends with KOsdRelease(false). */
+   if (s_rc_seq == RC_SEQ_COUNTDOWN)
+      return;
+   /* The replay ended some other way (a NAK). */
+   if (!kailleraRetryConnectActive()) {
+      RetryConnectQuietEnd();
+      return;
+   }
+   /* Host: no saved point loaded (its own is taken on the 3rd frame, another
+      PC's arrives within a few seconds) - it fast-forwards and presses Enter. */
+   if (     kailleraRetryConnectCanControl()
+         && s_rc_auto_frame < 0 && s_rc_seq == RC_SEQ_NONE
+         && !s_rc_state_ready_pending
+         && held_ms >= RETRYCONNECT_QUIET_HOST_MS)
+      RetryConnectQuietEnd();
+}
 
 /* Host, paused on the state of `frame` - true if it will go live by itself
    (an older DLL can't tell when the others have it). */
@@ -2526,6 +2691,7 @@ static void RetryConnectAutoGoLiveTick(void) {
    }
    if (!s_rc_auto_hint && (DWORD)(GetTickCount() - s_rc_auto_since) >= RETRYCONNECT_AUTO_HINT_MS) {
       s_rc_auto_hint = true;
+      RetryConnectQuietEnd(); /* the host has to read it */
       runloop_msg_queue_push("Os outros PCs ainda nao confirmaram o ponto salvo - aperte Enter para continuar ao vivo.",
             1, 10 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
    }
@@ -2739,6 +2905,7 @@ static void RetryConnectApplyResumePoint(void) {
    info.data       = NULL;
    info.size       = state_size;
    if (!core_unserialize(&info)) {
+      RetryConnectQuietEnd();
       runloop_msg_queue_push("Reconectar: falha ao carregar o ponto salvo da partida - use o avanco rapido.",
             1, 8 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
       RetryConnectDropResumePoint();
@@ -2752,14 +2919,15 @@ static void RetryConnectApplyResumePoint(void) {
       int at    = s_rc_resume_frame / 60;
       int total = kailleraRetryConnectGetTotalFrames();
       int left  = total > s_rc_resume_frame ? (total - s_rc_resume_frame) / 60 : 0;
-      /* the frame the upload went out with (the DLL's replay position) */
-      bool automatic = RetryConnectAutoGoLiveArm(kailleraRetryConnectGetFrameIndex());
-      snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). %s",
-            at / 60, at % 60, left,
-            automatic ? "A partida continua sozinha assim que todos carregarem."
-                      : "Confira e aperte Enter para continuar ao vivo.");
+      /* the frame the upload went out with (the DLL's replay position).
+         Going live by itself, only the countdown shows (kailleraOsdHold()). */
+      if (!RetryConnectAutoGoLiveArm(kailleraRetryConnectGetFrameIndex())) {
+         snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
+               "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+         RetryConnectQuietEnd();
+         runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
    }
-   runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    RetryConnectDropResumePoint();
 }
 #endif
@@ -2852,19 +3020,20 @@ static void ApplyRetryConnectStateReady(void) {
          /* The host only gets a state from a player's PC: that PC's saved
             point, since the host's own had none (kaillera-client's
             SupplyResumePoint()). Same as its own - see RetryConnectAutoGoLiveArm(). */
-         char msg[200];
-         int at = frame / 60;
-         snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). %s",
-               at / 60, at % 60,
-               RetryConnectAutoGoLiveArm(frame)
-                  ? "A partida continua sozinha assim que todos carregarem."
-                  : "Confira e aperte Enter para continuar ao vivo.");
-         runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         if (!RetryConnectAutoGoLiveArm(frame)) {
+            char msg[200];
+            int at = frame / 60;
+            snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
+                  "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60);
+            RetryConnectQuietEnd();
+            runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
       } else if (kailleraRetryConnectStateLoadedF != NULL)
          kailleraRetryConnectStateLoadedF(frame); /* tells the host */
       return;
    }
 
+   RetryConnectQuietEnd();
    runloop_msg_queue_push("retry-connect: falha ao sincronizar o state save do host.", 0, 5 * 60, false, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    free(state_buf);
    command_event(CMD_EVENT_PAUSE, NULL);
@@ -2913,6 +3082,10 @@ static void TickRetryConnectSequence(void) {
             /* Host and peers reach this with no frame run since loading the
                same state - start the RAM desync detector counting from here. */
             kailleraSyncRetryConnectGoLive();
+            /* The held messages: the sync check's result (and any warning)
+               now, the rest dropped - see kailleraOsdHold(). */
+            if (KOsdHolding())
+               KOsdRelease(false);
          } else {
             /* retry-connect: on-screen countdown, once per second - purely
                local (each side counts down its own instance of this same
@@ -2921,10 +3094,8 @@ static void TickRetryConnectSequence(void) {
                chat and risk two independent countdowns interleaving there. */
             int remaining_seconds = (remaining_ms + 999) / 1000;
             if (remaining_seconds != s_rc_last_announced_second) {
-               char msg[64];
                s_rc_last_announced_second = remaining_seconds;
-               snprintf(msg, sizeof(msg), "A partida iniciara em %d...", remaining_seconds);
-               runloop_msg_queue_push(msg, 0, 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+               RetryConnectCountdownShow(remaining_seconds);
             }
          }
       }
@@ -2938,10 +3109,6 @@ static void TickRetryConnectSequence(void) {
    kailleraRetryConnectPauseTick() (already paused) below - a remote action
    can arrive while we're in either state, and both need to react the same
    way once it does. */
-/* A STATE_READY that arrived during a frame (kailleraRetryConnectFrameTick())
-   waits for the pause to be loaded - see DispatchRetryConnectAction(). */
-static bool s_rc_state_ready_pending = false;
-
 /* running: called from kailleraRetryConnectFrameTick(), before this frame
    runs; otherwise from the paused loop. */
 static void DispatchRetryConnectAction(int action, bool running) {
@@ -2953,9 +3120,11 @@ static void DispatchRetryConnectAction(int action, bool running) {
    s_peer_initial_pause_deadline = 0;
    switch (action) {
    case RC_ACTION_PAUSE:
+      RetryConnectQuietEnd(); /* the host steering by hand */
       command_event(CMD_EVENT_PAUSE, NULL);
       break;
    case RC_ACTION_RESUME:
+      RetryConnectQuietEnd();
       command_event(CMD_EVENT_UNPAUSE, NULL);
       break;
    case RC_ACTION_GO_LIVE:
@@ -3067,8 +3236,10 @@ void kailleraRetryConnectFrameTick() {
          s_peer_initial_pause_deadline = 0;
       /* The host is playing the replay again (unpaused after its saved point
          loaded): it looks for the moment itself now, and goes live with Enter. */
-      if (s_rc_auto_frame >= 0 && kailleraRetryConnectCanControl())
+      if (s_rc_auto_frame >= 0 && kailleraRetryConnectCanControl()) {
          s_rc_auto_frame = -1;
+         RetryConnectQuietEnd();
+      }
       /* Host: the match's saved point, if this PC has one for this replay -
          asked once the core has run a couple of frames, then pause; it's
          loaded and handed to everyone from kailleraRetryConnectPauseTick(). */
@@ -3082,8 +3253,12 @@ void kailleraRetryConnectFrameTick() {
    if (s_peer_initial_pause_deadline != 0 &&
          (LONG)(GetTickCount() - s_peer_initial_pause_deadline) >= 0) {
       s_peer_initial_pause_deadline = 0;
+      /* No saved point came: the host fast-forwards and presses Enter. */
+      RetryConnectQuietEnd();
       command_event(CMD_EVENT_PAUSE, NULL);
    }
+
+   RetryConnectQuietTick();
 
    /* Covers the rare case where RC_ACTION_GO_LIVE arrives while still in the
       initial unpaused free-play window above - see TickRetryConnectSequence()'s
@@ -3175,6 +3350,7 @@ void kailleraRetryConnectPauseTick() {
    /* Host on the saved point: everyone has it yet? (their answers came in
       with the drain above) */
    RetryConnectAutoGoLiveTick();
+   RetryConnectQuietTick();
 #endif
 }
 
@@ -3228,7 +3404,10 @@ void kailleraRetryConnectToolbarTick(void) {
    if (!now_active)
       return;
 
-   PlaybackToolbarSetVisible(GetForegroundWindow() == win32_get_window());
+   /* Not while a saved point's start shows only the countdown (it would
+      also cover the countdown's bar, at the bottom too). */
+   PlaybackToolbarSetVisible(!KOsdHolding() && s_rc_seq != RC_SEQ_COUNTDOWN
+         && GetForegroundWindow() == win32_get_window());
 
    PlaybackToolbarPosition(s_pb_toolbar);
    PlaybackToolbarRefresh(); /* Pause/FF/progress reflect live state, which can change from the keyboard too */
