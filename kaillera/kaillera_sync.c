@@ -2370,6 +2370,13 @@ static const ksync_we_map ksync_we_maps[] = {
 #define KSYNC_CARD_YELLOW           1
 #define KSYNC_CARD_SECOND           2    /* the second yellow: sent off */
 #define KSYNC_CARD_RED              4
+/* Not a card: WE2002 sets it in the injured player's card byte for a red
+   cross (the player leaves the field) - a yellow cross leaves the byte as
+   it was. Seen on Euro vs Copa America 2004 (2026-12-03): Arellano's red
+   cross put 0x10 in LOCAL's byte at the very frame his injury record
+   appeared; the yellow crosses of C.Ronaldo and Maniche (replay
+   7160-1794355922, harness 355/355 windows) changed nothing there. */
+#define KSYNC_CARD_HURT_OUT         0x10
 
 /* A card or an injury, for WE Camp: [name, minute, kind]. */
 typedef struct
@@ -2377,6 +2384,7 @@ typedef struct
    char     name[20];
    unsigned minute;
    const char *kind;  /* cards: "y", "y2", "r"; injuries: "y" (yellow cross), "r" (red cross) */
+   unsigned char side, idx; /* the player (an injury's cross can turn red later) */
 } ksync_live_event;
 
 static struct
@@ -2450,6 +2458,7 @@ static struct
    unsigned card_count[2];
    ksync_live_event injuries[2][KSYNC_LIVE_EVENTS];
    unsigned injury_count[2];
+   unsigned injury_red[2];     /* of them, red crosses (the signature sees one turn red) */
    unsigned injury_seen;       /* records of the game's injury list already listed */
    /* map->pause (ksync_live_pause_watch()): the pad + 1 that last opened the
       pause menu in this match (0 = none), the menu open and its item the
@@ -3036,6 +3045,7 @@ static uint32_t ksync_live_sig(const uint8_t *ram, const uint8_t *st, const ksyn
    /* A card / an injury (ksync_live_events()) - not the stats, sent along. */
    h = (h ^ (ksync_live.card_count[0] | ksync_live.card_count[1] << 8
          | ksync_live.injury_count[0] << 16 | ksync_live.injury_count[1] << 24)) * 16777619u;
+   h = (h ^ (ksync_live.injury_red[0] | ksync_live.injury_red[1] << 8)) * 16777619u;
 #undef KSYNC_LIVE_MIX
    return h;
 }
@@ -3070,6 +3080,8 @@ static void ksync_live_add(ksync_live_event *list, unsigned *count, const uint8_
    ksync_live_player(ram, st, map, side, idx, e->name, sizeof(e->name));
    e->minute = minute;
    e->kind   = kind;
+   e->side   = (unsigned char)side;
+   e->idx    = (unsigned char)idx;
 }
 
 /* The player of an injury record: its first two bytes are the player's id,
@@ -3108,7 +3120,9 @@ static void ksync_live_events(const uint8_t *ram, const uint8_t *st, const ksync
    for (side = 0; side < 2 && map->cards[0]; side++)
       for (i = 0; i < map->roster_len && i < 32; i++)
       {
-         unsigned v    = ram[map->cards[side] + i];
+         /* (a red-cross injury's bit isn't a card - a player hurt and then
+            booked kept no card at all when it counted as garbage below) */
+         unsigned v    = ram[map->cards[side] + i] & (map->injuries ? ~KSYNC_CARD_HURT_OUT : ~0u);
          /* A second yellow means a first one before it. */
          unsigned want = ((v & 3) ? KSYNC_CARD_YELLOW : 0) | (v & KSYNC_CARD_SECOND) | (v & KSYNC_CARD_RED);
          unsigned add  = want & ~ksync_live.card_bits[side][i];
@@ -3122,9 +3136,10 @@ static void ksync_live_events(const uint8_t *ram, const uint8_t *st, const ksync
       }
    /* The injured players: the list only grows during the match (each
       record stays until the end; the game clears it at the match's load
-      and after its end). Its record is {player id (2 bytes), 0, 0} for a
-      yellow cross - the red cross (the player leaves the field) not seen
-      yet: every one goes as a yellow cross for now. */
+      and after its end). Its record is {player id (2 bytes), 0, 0} for
+      both crosses; a red cross (the player leaves the field) is the
+      KSYNC_CARD_HURT_OUT bit in the player's card byte - read again every
+      sample, so a cross that turns red later goes red too. */
    if (map->injuries)
    {
       for (i = ksync_live.injury_seen; i < KSYNC_LIVE_INJURY_RECORDS; i++)
@@ -3139,6 +3154,18 @@ static void ksync_live_events(const uint8_t *ram, const uint8_t *st, const ksync
                side, idx, minute, "y");
       }
       ksync_live.injury_seen = i;
+      for (side = 0; side < 2 && map->cards[0]; side++)
+         for (k = 0; k < ksync_live.injury_count[side]; k++)
+         {
+            ksync_live_event *e = &ksync_live.injuries[side][k];
+            if (     e->kind[0] == 'y' && e->idx < map->roster_len
+                  && (ram[map->cards[e->side] + e->idx] & KSYNC_CARD_HURT_OUT)
+                  && ram[map->cards[e->side] + e->idx] <= (KSYNC_CARD_HURT_OUT | 7)) /* not garbage */
+            {
+               e->kind = "r";
+               ksync_live.injury_red[side]++;
+            }
+         }
    }
 }
 
@@ -3354,6 +3381,7 @@ static void ksync_live_start(const uint8_t *ram, const uint8_t *st, const ksync_
    memset(ksync_live.card_bits, 0, sizeof(ksync_live.card_bits));
    ksync_live.card_count[0]   = ksync_live.card_count[1]   = 0;
    ksync_live.injury_count[0] = ksync_live.injury_count[1] = 0;
+   ksync_live.injury_red[0]   = ksync_live.injury_red[1]   = 0;
    ksync_live.injury_seen     = 0;
    ksync_live.pause_pad       = 0;
    ksync_live.pause_open      = false;
