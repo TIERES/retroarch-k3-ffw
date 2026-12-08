@@ -210,6 +210,7 @@ static int                 ksync_num_players;
 static bool                ksync_playback;
 static bool                ksync_no_memcard = true; /* room's "Sem M. Card" */
 static void ksync_live_reset(void); /* placar ao vivo - section 4 */
+static void ksync_rclock_reset(void); /* the Reconectar points' clock - section 4 */
 /* PSX Multitap ports for this game: 0 = none, 1 = port 1 (3-4 players),
    2 = ports 1 and 2 (5-8 players) - see kailleraSyncGameBegin(). */
 static int                 ksync_multitap_ports;
@@ -278,13 +279,36 @@ typedef struct
    unsigned id;
    unsigned epoch;
    int      mark;
+   rc_point_clock_t clock;  /* the match's clock then - ksync_resume_clock() */
    bool     valid;
 } ksync_resume_info_t;
 static ksync_resume_info_t ksync_resume_info[KSYNC_SNAPSHOTS]; /* by id % SNAPSHOTS */
 static bool                ksync_resume_saved_any;
 static unsigned            ksync_resume_saved_id, ksync_resume_saved_epoch;
-static int                 ksync_resume_saved_mark;  /* last one the DLL wrote, 0 = none */
+static int                 ksync_resume_saved_marks[3]; /* the DLL wrote these (slot order), 0 = none */
 static void                ksync_resume_point_save(void);
+/* Older points for the Reconectar's list (Walter, 2026-12-08 - a freeze left
+   the only saved point, the newest one confirmed, frozen too). A restore
+   point leaving the ring (ksync_take_snapshot()) that every PC confirmed is
+   kept when its input count is KSYNC_RESUME_KEEP_GAP past the last one kept
+   (~30 s); the game's end saves the newest point and two older ones about
+   KSYNC_RESUME_SPACING apart (ksync_resume_point_save()). Its buffers move
+   here - no copy. Main thread only. */
+#define KSYNC_RESUME_KEEP      4
+#define KSYNC_RESUME_KEEP_GAP  (30 * 60) /* the DLL's marks: input frames */
+#define KSYNC_RESUME_SPACING   (60 * 60)
+typedef struct
+{
+   void    *data;
+   size_t   size;
+   void    *image;
+   size_t   image_size;
+   int      mark;
+   rc_point_clock_t clock;
+   bool     valid;
+} ksync_resume_keep_t;
+static ksync_resume_keep_t ksync_resume_keep[KSYNC_RESUME_KEEP];
+static void                ksync_resume_clock(rc_point_clock_t *c); /* section 4 */
 /* Per-game summary (logs\kaillera_sync.log). */
 static unsigned            ksync_snaps_taken, ksync_snaps_blob_ok,
                            ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -764,11 +788,11 @@ static void ksync_report_sidecar(const char *content, const char *cue)
 {
    char msg[256];
 
-   ksync_log("Atenção: %s está na pasta do jogo - o PCSX ReARMed joga o que esse "
-         ".cue indica, e não o %s. A verificação de sincronia usa o que ele joga.",
+   ksync_log("Atencao: %s esta na pasta do jogo - o PCSX ReARMed joga o que esse "
+         ".cue indica, e nao o %s. A verificacao de sincronia usa o que ele joga.",
          path_basename(cue), path_basename(content));
-   snprintf(msg, sizeof(msg), "Atenção: o RetroArch vai jogar o %s (está na "
-         "mesma pasta), e não o %s.", path_basename(cue), path_basename(content));
+   snprintf(msg, sizeof(msg), "Atencao: o RetroArch vai jogar o %s (esta na "
+         "mesma pasta), e nao o %s.", path_basename(cue), path_basename(content));
    runloop_msg_queue_push(msg, 1, 600, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
@@ -1072,11 +1096,11 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
       {
          /* The ISO itself is missing: the match can't even load (the game
             callback already said which file) - not a memory card problem. */
-         ksync_log("ISO não encontrada (%s): a partida não abre.", content_path);
+         ksync_log("ISO nao encontrada (%s): a partida nao abre.", content_path);
          ksync_no_memcard = true;
          return;
       }
-      ksync_log("Memory Card online: não consegui ler o jogo (%s).", content_path);
+      ksync_log("Memory Card online: nao consegui ler o jogo (%s).", content_path);
       result = -1;
    }
    else
@@ -1101,10 +1125,10 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
    {
       ksync_mc_online      = true;
       ksync_mc_empty_slots = (unsigned)kailleraMemcardEmptySlotsExternal() & 3;
-      ksync_log("Memory Card online: cartões do jogo %s prontos em %s (slot 1: %s, slot 2: %s).",
+      ksync_log("Memory Card online: cartoes do jogo %s prontos em %s (slot 1: %s, slot 2: %s).",
             content_id, ksync_mc_dir,
-            (ksync_mc_empty_slots & 1) ? "vazio" : "cartão",
-            (ksync_mc_empty_slots & 2) ? "vazio" : "cartão");
+            (ksync_mc_empty_slots & 1) ? "vazio" : "cartao",
+            (ksync_mc_empty_slots & 2) ? "vazio" : "cartao");
       if (ksync_playback && kailleraSyncMemcardsReadyHook)
          kailleraSyncMemcardsReadyHook(ksync_mc_dir, ksync_mc_empty_slots);
       return;
@@ -1115,8 +1139,8 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
       check reports the memory card difference to everyone. */
    ksync_mc_dir[0]  = '\0';
    ksync_no_memcard = true;
-   ksync_log("Memory Card online indisponível (código %d) - partida sem memory card.", result);
-   runloop_msg_queue_push("Memory Card online indisponível - esta partida vai sem memory card.",
+   ksync_log("Memory Card online indisponivel (codigo %d) - partida sem memory card.", result);
+   runloop_msg_queue_push("Memory Card online indisponivel - esta partida vai sem memory card.",
          2, 600, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
@@ -1142,12 +1166,18 @@ static void ksync_rollback_reset(void)
       free(ksync_snapshots[i].data);
       free(ksync_resume_info[i].image);
    }
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      free(ksync_resume_keep[i].data);
+      free(ksync_resume_keep[i].image);
+   }
    memset(ksync_snapshots, 0, sizeof(ksync_snapshots));
    memset(ksync_resume_info, 0, sizeof(ksync_resume_info));
+   memset(ksync_resume_keep, 0, sizeof(ksync_resume_keep));
    ksync_resume_saved_any    = false;
    ksync_resume_saved_id     = 0;
    ksync_resume_saved_epoch  = 0;
-   ksync_resume_saved_mark   = 0;
+   memset(ksync_resume_saved_marks, 0, sizeof(ksync_resume_saved_marks));
    ksync_snapshot_last_id    = 0;
    ksync_capture_stopped     = false;
    ksync_r_state             = KSYNC_R_NONE;
@@ -1199,6 +1229,7 @@ void kailleraSyncGameBegin(int num_players, bool playback, bool no_memcard,
    ksync_missing_warned    = false;
    ksync_frames_since_sent = 0;
    ksync_live_reset();
+   ksync_rclock_reset();
    ksync_ram_window        = (unsigned)-1;
    ksync_frame_base        = 0;
    ksync_renumber_pending  = false;
@@ -1238,16 +1269,23 @@ void kailleraSyncGameEnd(void)
    KSYNC_LOCK();
    if (ksync_digest_enabled && ksync_snaps_taken)
       snprintf(summary[summary_count++], sizeof(summary[0]),
-            "Pontos de volta: %u tirados (média %.1f ms), %u idênticos em todos "
-            "os PCs, %u só confirmados pela RAM, %u diferentes; %u volta(s) "
+            "Pontos de volta: %u tirados (media %.1f ms), %u identicos em todos "
+            "os PCs, %u so confirmados pela RAM, %u diferentes; %u volta(s) "
             "feita(s).", ksync_snaps_taken,
             (double)ksync_snaps_usec / 1000.0 / ksync_snaps_taken,
             ksync_snaps_blob_ok, ksync_snaps_ram_ok, ksync_snaps_diff,
             ksync_rollbacks);
-   if (ksync_resume_saved_mark > 0)
+   if (ksync_resume_saved_marks[0] > 0)
+   {
+      char more[64] = "";
+      for (i = 1; i < 3; i++)
+         if (ksync_resume_saved_marks[i] > 0)
+            snprintf(more + strlen(more), sizeof(more) - strlen(more), ", %d:%02d",
+                  ksync_resume_saved_marks[i] / 3600, ksync_resume_saved_marks[i] / 60 % 60);
       snprintf(summary[summary_count++], sizeof(summary[0]),
-            "Ponto salvo para o Reconectar: %d:%02d do replay (records\\reconectar).",
-            ksync_resume_saved_mark / 3600, ksync_resume_saved_mark / 60 % 60);
+            "Pontos salvos para o Reconectar: %d:%02d%s do replay (records\\reconectar).",
+            ksync_resume_saved_marks[0] / 3600, ksync_resume_saved_marks[0] / 60 % 60, more);
+   }
    if (ksync_digest_enabled)
    {
       for (i = 0; i < KSYNC_MAX_REMOTES; i++)
@@ -1256,7 +1294,7 @@ void kailleraSyncGameEnd(void)
          if (!peer->used)
             continue;
          snprintf(summary[summary_count++], sizeof(summary[0]),
-               "Fim da partida - %s: %u verificações de RAM iguais, "
+               "Fim da partida - %s: %u verificacoes de RAM iguais, "
                "%u diferentes%s.", peer->fp.nick,
                peer->digests_matched, peer->digests_mismatched,
                peer->desync_reported ? " (DESYNC)" : "");
@@ -1560,8 +1598,8 @@ static bool ksync_compare(const ksync_fingerprint_t *r, char *msg, size_t len,
 
    if (!string_is_equal(r->proto, ksync_local.proto))
    {
-      snprintf(msg, len, "Sincronia: %s usa outra versão da verificação "
-            "(RetroArch diferente) - confiram as versões.", r->nick);
+      snprintf(msg, len, "Sincronia: %s usa outra versao da verificacao "
+            "(RetroArch diferente) - confiram as versoes.", r->nick);
       *is_warning = true;
       return true;
    }
@@ -1569,24 +1607,24 @@ static bool ksync_compare(const ksync_fingerprint_t *r, char *msg, size_t len,
    if (ksync_field_differs(ksync_local.content, r->content))
       ksync_append(diff, sizeof(diff), "arquivo do jogo (ISO)");
    if (ksync_field_differs(ksync_local.core, r->core))
-      ksync_append(diff, sizeof(diff), "versão do core");
+      ksync_append(diff, sizeof(diff), "versao do core");
    if (ksync_field_differs(ksync_local.bios, r->bios))
       ksync_append(diff, sizeof(diff), "BIOS");
    if (ksync_field_differs(ksync_local.opts, r->opts))
-      ksync_append(diff, sizeof(diff), "configurações do RetroArch");
+      ksync_append(diff, sizeof(diff), "configuracoes do RetroArch");
    if (ksync_memcard_differs(ksync_local.memcard, r->memcard))
       ksync_append(diff, sizeof(diff), "memory card");
 
    if (diff[0])
    {
-      snprintf(msg, len, "ATENÇÃO: risco de DESYNC com %s - diferente: %s.",
+      snprintf(msg, len, "ATENCAO: risco de DESYNC com %s - diferente: %s.",
             r->nick, diff);
       *is_warning = true;
    }
    else
    {
       snprintf(msg, len, "Sincronia verificada com %s: mesmo jogo, core, "
-            "BIOS e configurações.", r->nick);
+            "BIOS e configuracoes.", r->nick);
       *is_warning = false;
    }
    return true;
@@ -1777,7 +1815,7 @@ void kailleraSyncFrameTick(void)
                && ksync_frames_since_sent >= KSYNC_MISSING_FRAMES)
          {
             snprintf(osd[osd_count], sizeof(osd[0]),
-                  "ATENÇÃO: %d jogador(es) não enviaram a verificação de "
+                  "ATENCAO: %d jogador(es) nao enviaram a verificacao de "
                   "sincronia (RetroArch desatualizado?).",
                   ksync_num_players - 1 - seen);
             strlcpy(log[osd_count], osd[osd_count], sizeof(log[0]));
@@ -1871,6 +1909,54 @@ static uint64_t ksync_hash_ram(uint64_t h, const uint8_t *p, size_t len)
 /* 5. Restore points                                                        */
 /* ------------------------------------------------------------------------ */
 
+/* The ring's point in `s` is about to be replaced: if every PC confirmed it
+   and it's KSYNC_RESUME_KEEP_GAP past the newest one kept, it joins
+   ksync_resume_keep (taking the oldest one's place when full). Main thread. */
+static void ksync_resume_keep_offer(ksync_snapshot_t *s, ksync_resume_info_t *r)
+{
+   ksync_resume_keep_t *k = NULL;
+   int  newest = 0;
+   int  i;
+   bool usable;
+
+   KSYNC_LOCK();
+   usable = ksync_snapshot_usable(s);
+   KSYNC_UNLOCK();
+   if (     !usable || !s->data || !r->valid || r->id != s->id
+         || r->epoch != s->epoch || r->mark <= 0)
+      return;
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+      if (ksync_resume_keep[i].valid && ksync_resume_keep[i].mark > newest)
+         newest = ksync_resume_keep[i].mark;
+   if (newest && r->mark < newest + KSYNC_RESUME_KEEP_GAP)
+      return;
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      ksync_resume_keep_t *c = &ksync_resume_keep[i];
+      if (!c->valid)
+      {
+         k = c;
+         break;
+      }
+      if (!k || c->mark < k->mark)
+         k = c;
+   }
+   free(k->data);
+   free(k->image);
+   k->data       = s->data;
+   k->size       = s->size;
+   k->image      = r->image;
+   k->image_size = r->image_size;
+   k->mark       = r->mark;
+   k->clock      = r->clock;
+   k->valid      = true;
+   s->data       = NULL;
+   s->size       = 0;
+   r->image      = NULL;
+   r->image_size = 0;
+   r->valid      = false;
+}
+
 /* Serializes the core into restore point `id` (current epoch) and tells the
    others its hash. Runs on the same frame on every machine - right after
    retro_run(), before any networked command - so while the game is in sync
@@ -1888,6 +1974,10 @@ static void ksync_take_snapshot(unsigned id)
 
    if (!size)
       return;
+
+   /* The point in this slot leaves the ring now - maybe kept for the
+      Reconectar's list (its buffers move there; a new one is made below). */
+   ksync_resume_keep_offer(s, &ksync_resume_info[id % KSYNC_SNAPSHOTS]);
 
    if (!s->data || s->size != size)
    {
@@ -1939,6 +2029,7 @@ static void ksync_take_snapshot(unsigned id)
       r->id    = id;
       r->epoch = ksync_epoch;
       r->mark  = kailleraResumeMarkExternal();
+      ksync_resume_clock(&r->clock);
       r->valid = r->mark > 0;
    }
 
@@ -1952,11 +2043,47 @@ static void ksync_take_snapshot(unsigned id)
    didn't (it lost power...) gets another player's. Only points taken by
    ksync_take_snapshot() have a mark - not a rollback's base point, which the
    input stream has moved past. Main thread. */
+typedef struct
+{
+   const void             *data;
+   size_t                  size;
+   const void             *image;
+   size_t                  image_size;
+   int                     mark;
+   const rc_point_clock_t *clock;
+} ksync_resume_cand_t;
+
+/* The candidate closest to `target` (input frames) at or before `max` - the
+   newer one on a tie; -1 if none. */
+static int ksync_resume_pick(const ksync_resume_cand_t *c, int n, int target, int max)
+{
+   int best = -1, i;
+   for (i = 0; i < n; i++)
+   {
+      int d, bd;
+      if (c[i].mark > max)
+         continue;
+      if (best < 0)
+      {
+         best = i;
+         continue;
+      }
+      d  = c[i].mark > target ? c[i].mark - target : target - c[i].mark;
+      bd = c[best].mark > target ? c[best].mark - target : target - c[best].mark;
+      if (d < bd || (d == bd && c[i].mark > c[best].mark))
+         best = i;
+   }
+   return best;
+}
+
 static void ksync_resume_point_save(void)
 {
+   ksync_resume_cand_t  cands[KSYNC_SNAPSHOTS + KSYNC_RESUME_KEEP];
    ksync_snapshot_t    *best = NULL;
    ksync_resume_info_t *r;
-   int i;
+   bool usable[KSYNC_SNAPSHOTS];
+   int  slot[3];
+   int  n = 0, i, k;
 
    if (!ksync_digest_enabled)
       return;
@@ -1964,7 +2091,8 @@ static void ksync_resume_point_save(void)
    for (i = 0; i < KSYNC_SNAPSHOTS; i++)
    {
       ksync_snapshot_t *s = &ksync_snapshots[i];
-      if (ksync_snapshot_usable(s) && (!best || s->id > best->id))
+      usable[i] = ksync_snapshot_usable(s);
+      if (usable[i] && (!best || s->id > best->id))
          best = s;
    }
    KSYNC_UNLOCK();
@@ -1980,9 +2108,57 @@ static void ksync_resume_point_save(void)
    r = &ksync_resume_info[best->id % KSYNC_SNAPSHOTS];
    if (!r->valid || r->id != best->id || r->epoch != best->epoch)
       return;
-   if (kailleraResumePointSaveExternal(r->mark, best->data, best->size,
-            r->image, r->image_size))
-      ksync_resume_saved_mark = r->mark;
+
+   /* Every confirmed point at hand: the ring's and the ones kept. */
+   for (i = 0; i < KSYNC_SNAPSHOTS; i++)
+   {
+      ksync_snapshot_t    *s  = &ksync_snapshots[i];
+      ksync_resume_info_t *ri = &ksync_resume_info[s->id % KSYNC_SNAPSHOTS];
+      if (!usable[i] || !s->data || !ri->valid || ri->id != s->id || ri->epoch != s->epoch)
+         continue;
+      cands[n].data       = s->data;
+      cands[n].size       = s->size;
+      cands[n].image      = ri->image;
+      cands[n].image_size = ri->image_size;
+      cands[n].mark       = ri->mark;
+      cands[n].clock      = &ri->clock;
+      n++;
+   }
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      ksync_resume_keep_t *kp = &ksync_resume_keep[i];
+      if (!kp->valid || !kp->data)
+         continue;
+      cands[n].data       = kp->data;
+      cands[n].size       = kp->size;
+      cands[n].image      = kp->image;
+      cands[n].image_size = kp->image_size;
+      cands[n].mark       = kp->mark;
+      cands[n].clock      = &kp->clock;
+      n++;
+   }
+
+   /* The newest (slot 0), then about a minute before it, then about a
+      minute before that one - at least KSYNC_RESUME_KEEP_GAP apart. */
+   slot[0] = slot[1] = slot[2] = -1;
+   for (i = 0; i < n; i++)
+      if (cands[i].data == best->data)
+         slot[0] = i;
+   for (k = 1; k < 3 && slot[0] >= 0 && slot[k - 1] >= 0; k++)
+      slot[k] = ksync_resume_pick(cands, n,
+            cands[slot[k - 1]].mark - KSYNC_RESUME_SPACING,
+            cands[slot[k - 1]].mark - KSYNC_RESUME_KEEP_GAP);
+
+   for (k = 0; k < 3; k++)
+   {
+      const ksync_resume_cand_t *c;
+      if (slot[k] < 0)
+         break;
+      c = &cands[slot[k]];
+      if (kailleraResumePointSave2External(c->mark, c->data, c->size,
+               c->image, c->image_size, c->clock, k))
+         ksync_resume_saved_marks[k] = c->mark;
+   }
 }
 
 /* Compares a peer's restore point hashes with ours. Caller holds the lock.
@@ -2039,7 +2215,7 @@ static int ksync_compare_states(ksync_peer_t *peer, char (*log)[320], int max_lo
          ksync_state_mismatch_logs++;
          snprintf(log[n++], 320, "Ponto de volta %u (~%u:%02u%s): state "
                "diferente do de %s (%s x %s).", ours->id, secs / 60, secs % 60,
-               ksync_epoch ? " após a última volta" : " de partida",
+               ksync_epoch ? " apos a ultima volta" : " de partida",
                peer->fp.nick, ours->hash, theirs->hash);
       }
    }
@@ -3069,6 +3245,140 @@ static unsigned ksync_live_minute(unsigned phase, unsigned clock)
    return base + (run ? (unsigned)(((uint64_t)span * run - 1) / half) : 0);
 }
 
+/* The Reconectar points' clock without the WE Camp login (Walter,
+   2026-12-08: the list said "momento do jogo desconhecido" for two test
+   accounts): the Placar ao vivo reads the game only for a logged-in player,
+   so this reads just the period, clock and score (the same maps), twice a
+   second. A period's length is the clock where it jumps up (its kickoff); a
+   Reconectar that opens mid-half hasn't seen it - then the highest value
+   seen, rounded up to a 5-minute match's half (9000 frames: the 10-minute
+   match's 18000 is the usual). */
+#define KSYNC_RCLOCK_HALF_STEP 9000
+static struct
+{
+   const ksync_we_map *map;
+   bool     have;        /* the last sample read a match */
+   unsigned phase;       /* 0/1 the halves, 2/3 extra time, 4 the shootout */
+   unsigned clock;
+   unsigned state;       /* map->state (0xFF without it) */
+   unsigned score[2], pens[2];
+   unsigned half;        /* a half's length, from its kickoff (0 = not seen) */
+   unsigned half_et;     /* an extra time half's (0 = not seen) */
+   unsigned top;         /* the highest clock seen in a half */
+} ksync_rclock;
+
+static void ksync_rclock_reset(void)
+{
+   memset(&ksync_rclock, 0, sizeof(ksync_rclock));
+}
+
+static void ksync_rclock_sample(const uint8_t *ram, size_t size)
+{
+   const ksync_we_map *map = ksync_rclock.map;
+   const uint8_t *st;
+   unsigned period, clock, phase;
+   size_t i;
+
+   if (size != WE_RAM_SIZE)
+      return;
+   for (i = 0; !map && i < sizeof(ksync_we_maps) / sizeof(ksync_we_maps[0]); i++)
+   {
+      const ksync_we_map *m = &ksync_we_maps[i];
+      if (memcmp(ram + WE_SERIAL, m->serial, 11) == 0
+            || (memcmp(ram + m->sig[0].addr, m->sig[0].bytes, 16) == 0
+               && memcmp(ram + m->sig[1].addr, m->sig[1].bytes, 16) == 0))
+         map = ksync_rclock.map = m;
+   }
+   if (!map)
+      return;
+   st = map->scratch ? ksync_live_scratchpad() : ram;
+   if (!st || !ksync_live_valid(ram, st, map, &period, &clock))
+   {
+      ksync_rclock.have = false;
+      return;
+   }
+   phase = map->phase ? ksync_live_b(ram, st, map->phase) : period;
+   if (phase > 4)
+      phase = period;
+   /* A kickoff: the clock jumps up to the period's length. */
+   if (ksync_rclock.have && clock >= ksync_rclock.clock + KSYNC_LIVE_MIN_KICKOFF)
+   {
+      if (phase <= 1)
+         ksync_rclock.half = clock;
+      else if (phase <= 3)
+         ksync_rclock.half_et = clock;
+   }
+   if (phase <= 1 && clock > ksync_rclock.top)
+      ksync_rclock.top = clock;
+   ksync_rclock.have     = true;
+   ksync_rclock.phase    = phase;
+   ksync_rclock.clock    = clock;
+   ksync_rclock.state    = map->state ? ksync_live_b(ram, st, map->state) : 0xFF;
+   ksync_rclock.score[0] = st[map->score];
+   ksync_rclock.score[1] = st[map->score + 1];
+   ksync_rclock.pens[0]  = map->pens ? ksync_live_b(ram, st, map->pens) : 0;
+   ksync_rclock.pens[1]  = map->pens ? ksync_live_b(ram, st, map->pens + 1) : 0;
+}
+
+/* WE2002's scoreboard shows the teams as they're on the pitch: LOCAL first in
+   the 1st half, VISITA in the 2nd (seen on the Euro 2004's "1er 44:23 3-1"
+   and "2do 0:00 1-3", 2026-12-08) - the list says the score the same way. */
+static unsigned char ksync_resume_swapped(const ksync_we_map *map, unsigned phase)
+{
+   return map && strcmp(map->serial, "SLPM_870.56") == 0 && (phase == 1 || phase == 3)
+      ? RC_CLOCK_SWAPPED : 0;
+}
+
+/* The match's clock and score now (the last sample, twice a second) for a
+   Reconectar point - the same period/clock/half as the state sent to WE Camp
+   (ksync_live_json()), so the list can say "32' do 2º tempo"; not logged
+   into WE Camp, ksync_rclock's. Nothing for another game. */
+static void ksync_resume_clock(rc_point_clock_t *c)
+{
+   const ksync_we_map *map = ksync_live.map;
+
+   memset(c, 0, sizeof(*c));
+   if (!map || !ksync_live.active || !ksync_live.have_prev)
+   {
+      unsigned half;
+      if (ksync_rclock.have)
+      {
+         half = ksync_rclock.half ? ksync_rclock.half
+            : (ksync_rclock.top + KSYNC_RCLOCK_HALF_STEP - 1) / KSYNC_RCLOCK_HALF_STEP * KSYNC_RCLOCK_HALF_STEP;
+         if (!half)
+            half = 2 * KSYNC_RCLOCK_HALF_STEP;
+         if (ksync_rclock.phase >= 2)
+            half = ksync_rclock.half_et ? ksync_rclock.half_et : half / 3;
+         if (half < ksync_rclock.clock)
+            half = ksync_rclock.clock;
+         c->kind     = RC_CLOCK_MATCH;
+         c->period   = (unsigned char)ksync_rclock.phase;
+         c->flags    = (ksync_rclock.state == WE_STATE_OVER ? RC_CLOCK_OVER : 0)
+            | ksync_resume_swapped(ksync_rclock.map, ksync_rclock.phase);
+         c->score[0] = (unsigned char)ksync_rclock.score[0];
+         c->score[1] = (unsigned char)ksync_rclock.score[1];
+         c->pens[0]  = (unsigned char)ksync_rclock.pens[0];
+         c->pens[1]  = (unsigned char)ksync_rclock.pens[1];
+         c->clock    = (unsigned short)(ksync_rclock.clock > 0xFFFF ? 0xFFFF : ksync_rclock.clock);
+         c->half     = (unsigned short)(half > 0xFFFF ? 0xFFFF : half);
+      }
+      else if (map || ksync_rclock.map)
+         c->kind = RC_CLOCK_MENU;
+      return; /* else RC_CLOCK_NONE */
+   }
+   c->kind     = RC_CLOCK_MATCH;
+   c->period   = (unsigned char)(map->phase ? ksync_live.prev_phase
+         : ksync_live.extra ? ksync_live.prev_period + 2 : ksync_live.prev_period);
+   c->flags    = (map->state && ksync_live.prev_state == WE_STATE_OVER ? RC_CLOCK_OVER : 0)
+      | ksync_resume_swapped(map, c->period);
+   c->score[0] = (unsigned char)ksync_live.prev_score[0];
+   c->score[1] = (unsigned char)ksync_live.prev_score[1];
+   c->pens[0]  = (unsigned char)ksync_live.pk_pens[0];
+   c->pens[1]  = (unsigned char)ksync_live.pk_pens[1];
+   c->clock    = (unsigned short)(ksync_live.prev_clock > 0xFFFF ? 0xFFFF : ksync_live.prev_clock);
+   c->half     = (unsigned short)(ksync_live.half > 0xFFFF ? 0xFFFF : ksync_live.half);
+}
+
 static void ksync_live_add(ksync_live_event *list, unsigned *count, const uint8_t *ram, const uint8_t *st,
       const ksync_we_map *map, unsigned side, unsigned idx, unsigned minute, const char *kind)
 {
@@ -3950,6 +4260,8 @@ void kailleraSyncAfterFrame(unsigned frame)
    ksync_live_pk_watch(ram);
    if (frame % KSYNC_LIVE_SAMPLE_FRAMES == 0)
    {
+      /* The Reconectar points' clock - logged in or not. */
+      ksync_rclock_sample(ram, size);
       if (kailleraLiveEnabledExternal())
          ksync_live_sample(ram, size, ksync_live_scratchpad(), frame);
       else if (ksync_live.active || ksync_live.have_prev)
@@ -4075,11 +4387,11 @@ static bool ksync_is_host(void)
 static void ksync_show_prompt(void)
 {
    if (ksync_is_host())
-      ksync_osd("Desync de novo - as voltas automáticas desta partida já foram "
+      ksync_osd("Desync de novo - as voltas automaticas desta partida ja foram "
             "usadas. Para voltar a momentos antes aperte " KSYNC_ROLLBACK_KEY "!",
             true, 15 * 60);
    else
-      ksync_osd("Desync de novo - as voltas automáticas desta partida já foram "
+      ksync_osd("Desync de novo - as voltas automaticas desta partida ja foram "
             "usadas. O host pode voltar a partida para momentos antes.", true,
             15 * 60);
    ksync_prompt_shown++;
@@ -4111,7 +4423,7 @@ static bool ksync_on_desync(void)
    if (!s)
    {
       ksync_log("Nenhum ponto de volta confirmado em todos os PCs - sem "
-            "opção de voltar.");
+            "opcao de voltar.");
       return false;
    }
 
@@ -4127,13 +4439,13 @@ static bool ksync_on_desync(void)
          ksync_request_restore(s->id);
       /* No message yet: the freeze (a few frames from now) says it all,
          see ksync_restore_to(). */
-      ksync_log("Desync: volta automática %u de %d para o ponto %u.",
+      ksync_log("Desync: volta automatica %u de %d para o ponto %u.",
             ksync_resumes + 1, KSYNC_AUTO_ROLLBACKS, s->id);
       return true;
    }
 
    ksync_r_auto = false;
-   ksync_log("As %d voltas automáticas já foram usadas - aguardando "
+   ksync_log("As %d voltas automaticas ja foram usadas - aguardando "
          KSYNC_ROLLBACK_KEY ".", KSYNC_AUTO_ROLLBACKS);
    return true;
 }
@@ -4152,14 +4464,14 @@ static void ksync_restore_to(unsigned id)
    if (!ksync_digest_enabled)
    {
       /* A replay or Watch Live never takes restore points of its own. */
-      ksync_log("Volta para o ponto %u ignorada (replay/espectador não tem "
+      ksync_log("Volta para o ponto %u ignorada (replay/espectador nao tem "
             "pontos de volta).", id);
       return;
    }
 
    if (!s->valid || s->id != id || s->epoch != ksync_epoch || !s->data)
    {
-      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC não tem o ponto "
+      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC nao tem o ponto "
             "%u - reiniciem a partida.", id);
       ksync_osd(msg, true, 10 * 60);
       ksync_log("%s", msg);
@@ -4186,7 +4498,7 @@ static void ksync_restore_to(unsigned id)
 
    /* Stays up through the whole countdown ("Voltando em 3..." below it). */
    snprintf(msg, sizeof(msg), "Desync detectado! Voltando a partida em %u "
-         "segundos atrás...", ksync_r_back);
+         "segundos atras...", ksync_r_back);
    ksync_osd(msg, true, (KSYNC_COUNTDOWN_SECS + 1) * 60);
 }
 
@@ -4210,7 +4522,7 @@ static void ksync_resume(void)
          || !s->data || !core_unserialize(&info))
    {
       char msg[160];
-      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC não conseguiu "
+      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC nao conseguiu "
             "carregar o ponto %u - reiniciem a partida.", ksync_r_id);
       ksync_osd(msg, true, 10 * 60);
       ksync_log("%s", msg);
@@ -4290,7 +4602,7 @@ static void ksync_rollback_tick(void)
    if (key && !ksync_is_host())
    {
       if (ksync_r_state != KSYNC_R_NONE)
-         ksync_osd("Só o host (jogador 1) pode voltar a partida.", false, 2 * 60);
+         ksync_osd("So o host (jogador 1) pode voltar a partida.", false, 2 * 60);
       key = false;
    }
 
@@ -4307,9 +4619,9 @@ static void ksync_rollback_tick(void)
       {
          ksync_r_state = KSYNC_R_NONE; /* the ring stays stopped: no new offer */
          ksync_r_auto  = false;
-         ksync_osd("A volta automática não aconteceu - confirmem e reiniciem a "
+         ksync_osd("A volta automatica nao aconteceu - confirmem e reiniciem a "
                "partida.", true, 5 * 60);
-         ksync_log("A volta automática não chegou em %d s - desistindo.",
+         ksync_log("A volta automatica nao chegou em %d s - desistindo.",
                KSYNC_PROMPT_EXPIRE / 60);
          return;
       }
@@ -4327,8 +4639,8 @@ static void ksync_rollback_tick(void)
       if (++ksync_prompt_total >= KSYNC_PROMPT_EXPIRE && !ksync_r_request_pending)
       {
          ksync_r_state = KSYNC_R_NONE; /* the ring stays stopped: no new offer */
-         ksync_osd("A opção de voltar a partida expirou.", false, 3 * 60);
-         ksync_log("Ninguém apertou " KSYNC_ROLLBACK_KEY " - opção de voltar expirou.");
+         ksync_osd("A opcao de voltar a partida expirou.", false, 3 * 60);
+         ksync_log("Ninguem apertou " KSYNC_ROLLBACK_KEY " - opcao de voltar expirou.");
          return;
       }
 
@@ -4342,7 +4654,7 @@ static void ksync_rollback_tick(void)
          if (s)
             ksync_request_restore(s->id);
          else
-            ksync_osd("Não há ponto seguro para voltar.", true, 3 * 60);
+            ksync_osd("Nao ha ponto seguro para voltar.", true, 3 * 60);
       }
    }
    else if (ksync_r_state == KSYNC_R_FROZEN)
@@ -4355,7 +4667,7 @@ static void ksync_rollback_tick(void)
          if (s)
             ksync_request_restore(s->id);
          else
-            ksync_osd("Não há ponto mais antigo para voltar.", false, 2 * 60);
+            ksync_osd("Nao ha ponto mais antigo para voltar.", false, 2 * 60);
       }
 
       if (now >= ksync_r_deadline)

@@ -24,6 +24,17 @@
    PC: no mask after it (kailleraGameCallback() clears it). */
 extern bool kailleraInputMaskOff;
 
+/* This frame's mask, worked out once per frame by kailleraInputMaskUpdate()
+   (core_run(), after the input came in) for input_state(). The mask belongs
+   to the match's first INIT_FRAMES frames: a Reconectar's replay counts them
+   by its own position (the records played), not by the frames this game ran.
+   The saved point loads on the 3rd frame, so the replay's next 117 frames
+   played with no input at all - the timeline went its own way from there
+   (TUTORIAL x TESTE, 2026-12-08: the host's state at the end matched that,
+   byte for byte, in the harness). */
+extern bool kailleraInputMaskNow;
+void kailleraInputMaskUpdate(void);
+
 #define COMMAND_SAVE_STATE 1
 #define COMMAND_LOAD_STATE 2
 #define COMMAND_RESET 3
@@ -43,6 +54,10 @@ extern bool kailleraInputMaskOff;
 #define RC_ACTION_GO_LIVE   3
 #define RC_ACTION_REWIND_TO 4 /* reserved - not implemented yet */
 #define RC_ACTION_STATE_READY 5
+/* The host plays the replay, at frame_index (a few times a second) - the
+   other PCs play along (kailleraRetryConnectFollowHost(), kaillera.c). The
+   DLL keeps it: it never comes back from kailleraRetryConnectPoll(). */
+#define RC_ACTION_HOST_AT   8
 
 
 typedef struct {
@@ -195,6 +210,37 @@ int  kailleraResumeMarkExternal(void);
 void *kailleraFrameImageCopy(size_t *size);
 bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_size,
       const void *image, size_t image_size);
+
+/* Three points per match (Walter, 2026-12-08): the newest one (slot 0) and
+   two older ones about a minute apart (slots 1 and 2), each with the match's
+   clock and score then - the Reconectar lists them to pick from. The same 12
+   bytes as kaillera-client's ResumeClock. An older DLL only takes slot 0
+   (kailleraResumePointSave(), no clock). */
+#pragma pack(push, 1)
+typedef struct
+{
+   unsigned char  kind;     /* RC_CLOCK_* */
+   unsigned char  period;   /* 0/1 the halves, 2/3 extra time, 4 the penalty shootout */
+   unsigned char  flags;    /* RC_CLOCK_OVER, RC_CLOCK_SWAPPED */
+   unsigned char  reserved;
+   unsigned char  score[2];
+   unsigned char  pens[2];  /* the shootout's score (period 4) */
+   unsigned short clock;    /* frames left in the period */
+   unsigned short half;     /* the period's length in frames */
+} rc_point_clock_t;
+#pragma pack(pop)
+#define RC_CLOCK_NONE  0 /* not a game the Placar ao vivo reads (or not logged in) */
+#define RC_CLOCK_MATCH 1 /* a match being played */
+#define RC_CLOCK_MENU  2 /* out of a match (menus, the result screen...) */
+#define RC_CLOCK_OVER  1 /* the referee ended the period */
+#define RC_CLOCK_SWAPPED 2 /* the game's scoreboard shows VISITA first then (WE2002's 2nd half) */
+bool kailleraResumePointSave2External(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size, const rc_point_clock_t *clock, int slot);
+
+/* The Reconectar's pick was "por timeline": the replay opens paused (at the
+   chosen point or its start) and the host steers - no going live by itself,
+   no messages held. */
+bool kailleraRetryConnectTimeline(void);
 
 /* Host-only: uploads `data`/`size` (a core_serialize() blob, taken the
    instant fast-forward stops - see the pause hotkey block, runloop.c) to the

@@ -80,15 +80,17 @@ static volatile long s_kaillera_game_serial = 0;
 
 /* See kaillera.h. */
 bool kailleraInputMaskOff = false;
+bool kailleraInputMaskNow = false;
 
 /* A Reconectar starts showing only the countdown (Walter, 2026-12-03): every
    message pushed meanwhile - the room's chat and the DLL's "WE Camp" notices,
    the sync check, the saved point's - is held here instead of going on
    screen. RetroArch shows 4 messages at a time and queues the rest, so the
    countdown's numbers waited behind them and showed late, the game already
-   running. When the countdown ends (KOsdRelease(false)) plain info is
-   dropped (it's in the Kaillera window's chat anyway) and the rest - the sync
-   check's result, warnings, errors - goes on screen. A Reconectar that turns
+   running. When the countdown ends (KOsdRelease(false)) only an error goes on
+   screen - the rest is dropped (it's in the Kaillera window's chat and in
+   kaillera_sync.log anyway): shown then, it covered the game coming back
+   (Walter, 2026-12-08: "remova os avisos apos a contagem"). A Reconectar that turns
    out manual (no saved point: the host fast-forwards and presses Enter) or
    ends before going live shows everything held, late (KOsdRelease(true)).
    The chat arrives on the DLL's thread, hence the lock. */
@@ -144,7 +146,7 @@ static void KOsdHoldBegin(void) {
    ReleaseSRWLockExclusive(&s_kosd_lock);
 }
 
-/* all: everything held goes on screen; otherwise only what isn't plain info. */
+/* all: everything held goes on screen; otherwise only an error. */
 static void KOsdRelease(bool all) {
    kosd_held_t held[KOSD_HOLD_MAX];
    int n, i;
@@ -155,7 +157,7 @@ static void KOsdRelease(bool all) {
    s_kosd_count = 0;
    ReleaseSRWLockExclusive(&s_kosd_lock);
    for (i = 0; i < n; i++) {
-      if (all || held[i].category != MESSAGE_QUEUE_CATEGORY_INFO)
+      if (all || held[i].category == MESSAGE_QUEUE_CATEGORY_ERROR)
          runloop_msg_queue_push(held[i].msg, held[i].prio, held[i].duration,
                held[i].flush, NULL, (enum message_queue_icon)held[i].icon,
                (enum message_queue_category)held[i].category);
@@ -186,12 +188,14 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
 
    s_kaillera_game_serial++; /* only this callback writes it */
    kailleraInputMaskOff = false; /* a game starts masked, on every PC */
+   kailleraInputMaskNow = true;  /* until its first frame works it out */
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* A Reconectar: only the countdown on screen until it goes live - see
       kailleraOsdHold(). */
    kailleraOsdReleaseAll(); /* a previous game's, if any */
-   if (kailleraRetryConnectActive())
+   /* (By the timeline the host steers - nothing to keep quiet.) */
+   if (kailleraRetryConnectActive() && !kailleraRetryConnectTimeline())
       KOsdHoldBegin();
 #endif
 
@@ -249,8 +253,8 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
       say which file, instead of only "could not read the content". */
    if (listed && !path_is_valid(fname)) {
       char msg[640];
-      snprintf(msg, sizeof(msg), "ISO não encontrada: %s - coloque o arquivo de volta ou abra o jogo pelo "
-            "\"Carregar conteúdo\" e entre na sala de novo.", fname);
+      snprintf(msg, sizeof(msg), "ISO nao encontrada: %s - coloque o arquivo de volta ou abra o jogo pelo "
+            "\"Carregar conteudo\" e entre na sala de novo.", fname);
       runloop_msg_queue_push(msg, 2, 900, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
@@ -585,6 +589,10 @@ void (WINAPI* kailleraRetryConnectSeekLocalF)(int frame_index);
    kailleraResumePointSave() and kailleraRetryConnectTryResumePoint(). */
 int (WINAPI* kailleraResumePointMarkF)();
 int (WINAPI* kailleraResumePointSaveF)(int frame, const void* state, int stateSize, const void* image, int imageSize);
+int (WINAPI* kailleraResumePointSave2F)(int frame, const void* state, int stateSize, const void* image, int imageSize,
+      const void* clock, int clockSize, int slot);
+int (WINAPI* kailleraRetryConnectTimelineF)();
+int (WINAPI* kailleraRetryConnectHostAtF)(int* ageMs);
 int (WINAPI* kailleraRetryConnectTakeResumePointF)(void* buf, int cap, int stateSize, int* outFrame);
 /* ...and going live by itself once every PC loaded it - see
    RetryConnectAutoGoLiveTick(). */
@@ -659,6 +667,9 @@ void CloseKaillera() {
    kailleraRetryConnectSeekLocalF          = NULL;
    kailleraResumePointMarkF                = NULL;
    kailleraResumePointSaveF                = NULL;
+   kailleraResumePointSave2F               = NULL;
+   kailleraRetryConnectTimelineF           = NULL;
+   kailleraRetryConnectHostAtF             = NULL;
    kailleraRetryConnectTakeResumePointF    = NULL;
    kailleraRetryConnectStateLoadedF        = NULL;
    kailleraRetryConnectAllLoadedF          = NULL;
@@ -901,8 +912,8 @@ static int WINAPI kailleraFindOrBrowseGame(char* wantedGame) {
    if (!KailleraFindCoreForLabel(label, corePath, sizeof(corePath))) {
       char msg[400];
       snprintf(msg, sizeof(msg),
-            "Esta sala usa o núcleo \"%s\", que não foi encontrado neste RetroArch.\n\n"
-            "Instale esse núcleo (Menu principal > Atualizador online > Baixar núcleo) "
+            "Esta sala usa o nucleo \"%s\", que nao foi encontrado neste RetroArch.\n\n"
+            "Instale esse nucleo (Menu principal > Atualizador online > Baixar nucleo) "
             "e tente entrar de novo.", label[0] ? label : wantedGame);
       KailleraMessageBox(msg, MB_OK | MB_ICONWARNING);
       return 0; /* caller shows its own "not in your list" line too */
@@ -925,14 +936,14 @@ static int WINAPI kailleraFindOrBrowseGame(char* wantedGame) {
       char msg[1400];
       if (was != NULL)
          snprintf(msg, sizeof(msg),
-               "A ISO do jogo desta sala não foi encontrada no seu PC:\n\n%s\n\n"
+               "A ISO do jogo desta sala nao foi encontrada no seu PC:\n\n%s\n\n"
                "Ela estava em:\n%s\n\n"
                "O arquivo foi apagado, movido ou renomeado. Coloque a ISO de volta nessa pasta, "
-               "ou clique em OK para escolher onde ela está agora.\n\n"
+               "ou clique em OK para escolher onde ela esta agora.\n\n"
                "Use o mesmo arquivo dos outros jogadores da sala.", wantedFilename, was);
       else
          snprintf(msg, sizeof(msg),
-               "O jogo desta sala não está na sua lista do RetroArch:\n\n%s\n\n"
+               "O jogo desta sala nao esta na sua lista do RetroArch:\n\n%s\n\n"
                "Clique em OK para escolher o arquivo da ISO no seu PC.\n\n"
                "Use o mesmo arquivo dos outros jogadores da sala.", wantedFilename);
       if (KailleraMessageBox(msg, MB_OKCANCEL | MB_ICONWARNING) != IDOK)
@@ -1027,6 +1038,9 @@ void LoadKaillera() {
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectSeekLocal");
       kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraResumePointMark");
       kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave");
+      kailleraResumePointSave2F = (int (WINAPI*)(int, const void*, int, const void*, int, const void*, int, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave2");
+      kailleraRetryConnectTimelineF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectTimeline");
+      kailleraRetryConnectHostAtF = (int (WINAPI*)(int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectHostAt");
       kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectTakeResumePoint");
       kailleraRetryConnectStateLoadedF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectStateLoaded");
       kailleraRetryConnectAllLoadedF = (int (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectAllLoaded");
@@ -1073,6 +1087,9 @@ void LoadKaillera() {
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectSeekLocal@4");
       kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraResumePointMark@0");
       kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave@20");
+      kailleraResumePointSave2F = (int (WINAPI*)(int, const void*, int, const void*, int, const void*, int, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave2@32");
+      kailleraRetryConnectTimelineF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTimeline@0");
+      kailleraRetryConnectHostAtF = (int (WINAPI*)(int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectHostAt@4");
       kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTakeResumePoint@16");
       kailleraRetryConnectStateLoadedF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectStateLoaded@4");
       kailleraRetryConnectAllLoadedF = (int (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectAllLoaded@4");
@@ -1188,6 +1205,20 @@ static int kailleraRetryConnectGetFrameIndex(void) {
       return -1;
    return kailleraRetryConnectGetFrameIndexF();
 #endif
+}
+
+/* See kaillera.h. A Reconectar's replay: the records played so far, this
+   frame's included - the match's own frame number for this input, so the
+   original's masked frames stay masked (a replay from the start) and a saved
+   point's never are. */
+void kailleraInputMaskUpdate(void) {
+   int at;
+   if (kailleraInputMaskOff)
+      kailleraInputMaskNow = false;
+   else if (kailleraRetryConnectActive() && (at = kailleraRetryConnectGetFrameIndex()) >= 0)
+      kailleraInputMaskNow = at <= INIT_FRAMES;
+   else
+      kailleraInputMaskNow = current_core_frame <= INIT_FRAMES;
 }
 
 static int kailleraRetryConnectGetTotalFrames(void) {
@@ -2671,7 +2702,9 @@ static void RetryConnectQuietTick(void) {
 /* Host, paused on the state of `frame` - true if it will go live by itself
    (an older DLL can't tell when the others have it). */
 static bool RetryConnectAutoGoLiveArm(int frame) {
-   if (kailleraRetryConnectAllLoadedF == NULL || frame < 0)
+   /* "Reconectar por timeline" (2026-12-08): the host fast-forwards/pauses
+      from the chosen point and presses Enter, as in the first version. */
+   if (kailleraRetryConnectAllLoadedF == NULL || frame < 0 || kailleraRetryConnectTimeline())
       return false;
    s_rc_auto_frame = frame;
    s_rc_auto_since = GetTickCount();
@@ -2858,6 +2891,28 @@ bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_
 #endif
 }
 
+bool kailleraResumePointSave2External(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size, const rc_point_clock_t *clock, int slot) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   if (state_size > 0x7FFFFFFF || image_size > 0x7FFFFFFF)
+      return false;
+   if (!kailleraResumePointSave2F) /* an older DLL: the newest point only */
+      return slot == 0 && kailleraResumePointSaveExternal(frame, state, state_size, image, image_size);
+   return kailleraResumePointSave2F(frame, state, (int)state_size, image, (int)image_size,
+         clock, clock ? (int)sizeof(*clock) : 0, slot) != 0;
+#else
+   return false;
+#endif
+}
+
+bool kailleraRetryConnectTimeline(void) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   return kailleraRetryConnectTimelineF && kailleraRetryConnectTimelineF() != 0;
+#else
+   return false;
+#endif
+}
+
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
 /* Host: the match's saved point that matches the chosen replay, taken on the
    replay's first frames (kailleraRetryConnectFrameTick() pauses for it) and
@@ -2926,8 +2981,12 @@ static void RetryConnectApplyResumePoint(void) {
       /* the frame the upload went out with (the DLL's replay position).
          Going live by itself, only the countdown shows (kailleraOsdHold()). */
       if (!RetryConnectAutoGoLiveArm(kailleraRetryConnectGetFrameIndex())) {
-         snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
-               "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+         if (kailleraRetryConnectTimeline())
+            snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido (%d:%02d, %d s antes do fim). "
+                  "Acelere/pause ate o momento certo e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+         else
+            snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
+                  "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
          RetryConnectQuietEnd();
          runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       }
@@ -2951,6 +3010,11 @@ static void RetryConnectCaptureAndSendState(bool reload_locally) {
    size_t state_size = core_serialize_size();
    size_t image_size = state_size ? RetryConnectImageSize() : 0;
    void  *state_buf  = state_size ? malloc(state_size + image_size) : NULL;
+
+   /* The host paused: the other PCs playing along (RetryConnectFollowHost())
+      stop now, not when the state below is packed and up (~0.5-2 s later). */
+   if (!reload_locally && kailleraRetryConnectHostAtF)
+      kailleraRetryConnectNotify(RC_ACTION_PAUSE);
 
    if (state_buf != NULL) {
       retro_ctx_serialize_info_t info;
@@ -3025,10 +3089,15 @@ static void ApplyRetryConnectStateReady(void) {
             point, since the host's own had none (kaillera-client's
             SupplyResumePoint()). Same as its own - see RetryConnectAutoGoLiveArm(). */
          if (!RetryConnectAutoGoLiveArm(frame)) {
-            char msg[200];
+            char msg[240];
             int at = frame / 60;
-            snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
-                  "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60);
+            if (kailleraRetryConnectTimeline())
+               snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido, que veio do PC de outro "
+                     "jogador (%d:%02d). Acelere/pause ate o momento certo e aperte Enter para continuar ao vivo.",
+                     at / 60, at % 60);
+            else
+               snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
+                     "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60);
             RetryConnectQuietEnd();
             runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
          }
@@ -3090,8 +3159,8 @@ static void TickRetryConnectSequence(void) {
             /* Host and peers reach this with no frame run since loading the
                same state - start the RAM desync detector counting from here. */
             kailleraSyncRetryConnectGoLive();
-            /* The held messages: the sync check's result (and any warning)
-               now, the rest dropped - see kailleraOsdHold(). */
+            /* The held messages: dropped, but an error - nothing over the
+               game coming back (see kailleraOsdHold()). */
             if (KOsdHolding())
                KOsdRelease(false);
          } else {
@@ -3199,6 +3268,127 @@ static void RetryConnectEndGuardTick(void) {
    runloop_msg_queue_push("Voce chegou no fim da linha, rebobine ou reinicie a partida agora!", 1, 8 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
+/* The other PCs play the replay along with the host's (Walter, 2026-12-08:
+   in "Reconectar por timeline" the other player's screen stayed on the
+   host's last pause while the host played/fast-forwarded on - "nao
+   reproduziu fielmente"). Same state (the host's last one), same input (the
+   same replay), so the same picture as long as it keeps up: the host says
+   where it is while it plays (RC_ACTION_HOST_AT - the DLL keeps it), and
+   that PC fast-forwards while behind and waits once it's there. The host's
+   pause still hands everyone its exact state (STATE_READY), as before. */
+/* Few messages: while the replay plays they're nearly all a player sends,
+   and a burst of lost packets the next ones don't fill (4 a second in v19,
+   while the host also sent the stream and its states) made EmuLinker-K see a
+   gap - "Jogador largou um pacote" - and ignore the game's data from then on
+   (2026-12-08). The news says whether the host fast-forwards; between two,
+   the other PC counts on the same speed. */
+#define RETRYCONNECT_HOST_AT_MS    2000 /* the host's news, playing at normal speed... */
+#define RETRYCONNECT_HOST_AT_FF_MS 500  /* ... fast-forwarding (and at once when it changes) */
+#define RETRYCONNECT_HOST_AT_AFTER 1500 /* none in the replay's first moments (the saved point loads then) */
+#define RETRYCONNECT_HOST_AT_FF    0x40000000 /* in the news' frame: fast-forwarding */
+#define RETRYCONNECT_FOLLOW_BEHIND 20   /* frames behind before fast-forwarding */
+#define RETRYCONNECT_FOLLOW_AHEAD  6    /* frames ahead of the host before waiting */
+#define RETRYCONNECT_FOLLOW_STALE  6000 /* ms without news: the host stopped (it says PAUSE first) */
+static bool  s_rc_following     = false; /* this PC runs to keep up with the host */
+static DWORD s_rc_host_at_since = 0;     /* host: this replay's start (GetTickCount()) */
+static DWORD s_rc_host_at_last  = 0;     /* host: the last news (0 = send at once) */
+static bool  s_rc_host_at_ff    = false; /* host: it said fast-forwarding */
+static int   s_rc_follow_at     = -1;    /* the other PCs: the host's last news (frame)... */
+static DWORD s_rc_follow_tick   = 0;     /* ... when the host was there */
+static int   s_rc_follow_fps    = 60;    /* ... and its speed since the news before */
+
+/* Host: where it is, while its replay plays (from kailleraRetryConnectFrameTick() only). */
+static void RetryConnectHostAtTick(void) {
+   DWORD now = GetTickCount();
+   bool  ff  = (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_FASTMOTION) ? true : false;
+   int at;
+   if (     !kailleraRetryConnectNotifyLocalControlF || !kailleraRetryConnectHostAtF
+         || !kailleraRetryConnectCanControl() || s_rc_seq != RC_SEQ_NONE)
+      return;
+   if (s_rc_host_at_since == 0)
+      s_rc_host_at_since = now ? now : 1;
+   if (now - s_rc_host_at_since < RETRYCONNECT_HOST_AT_AFTER)
+      return;
+   if (     s_rc_host_at_last != 0 && ff == s_rc_host_at_ff
+         && now - s_rc_host_at_last < (ff ? RETRYCONNECT_HOST_AT_FF_MS : RETRYCONNECT_HOST_AT_MS))
+      return;
+   if ((at = kailleraRetryConnectGetFrameIndex()) < 0)
+      return;
+   s_rc_host_at_last = now ? now : 1;
+   s_rc_host_at_ff   = ff;
+   kailleraRetryConnectNotifyLocalControlF(RC_ACTION_HOST_AT, at | (ff ? RETRYCONNECT_HOST_AT_FF : 0));
+}
+
+/* A player's PC: plays, fast-forwards or waits to stay with the host. From
+   both ticks, after the mailbox (a STATE_READY waiting comes first). */
+static void RetryConnectFollowHost(bool paused) {
+   int age = 0, target, own;
+
+   if (     !kailleraRetryConnectHostAtF || !kailleraRetryConnectActive()
+         || kailleraRetryConnectCanControl() || s_rc_seq != RC_SEQ_NONE || s_rc_state_ready_pending) {
+      if (s_rc_following) {
+         s_rc_following = false;
+         PlaybackSetFastForward(false);
+      }
+      return;
+   }
+   target = kailleraRetryConnectHostAtF(&age);
+   own    = kailleraRetryConnectGetFrameIndex();
+   if (target < 0 || age > RETRYCONNECT_FOLLOW_STALE || own < 0) {
+      /* The host paused (its state is on the way) or went quiet: wait here. */
+      s_rc_follow_at = -1;
+      if (s_rc_following) {
+         s_rc_following = false;
+         if (!paused) {
+            kailleraPinCachedFrame(); /* before fast-forward goes off - see there */
+            PlaybackSetFastForward(false);
+            command_event(CMD_EVENT_PAUSE, NULL);
+         } else
+            PlaybackSetFastForward(false);
+      }
+      return;
+   }
+   {
+      /* Where the host is by now: its speed since it said so - normal, or
+         fast-forwarding as fast as between its last two news. */
+      bool  ff   = (target & RETRYCONNECT_HOST_AT_FF) ? true : false;
+      DWORD then = GetTickCount() - (DWORD)age;
+      target &= ~RETRYCONNECT_HOST_AT_FF;
+      if (target != s_rc_follow_at) {
+         if (!ff)
+            s_rc_follow_fps = 60;
+         else if (s_rc_follow_at >= 0 && target > s_rc_follow_at && then - s_rc_follow_tick >= 200)
+            s_rc_follow_fps = (int)((long long)(target - s_rc_follow_at) * 1000 / (long long)(then - s_rc_follow_tick));
+         else
+            s_rc_follow_fps = 300; /* just started: about 5x until the next news */
+         if (s_rc_follow_fps < 30)
+            s_rc_follow_fps = 30;
+         if (s_rc_follow_fps > 1200)
+            s_rc_follow_fps = 1200;
+         s_rc_follow_at   = target;
+         s_rc_follow_tick = then;
+      }
+      target += (int)((long long)age * s_rc_follow_fps / 1000);
+   }
+   if (!s_rc_following) {
+      /* The host plays again: no more own pause (the replay's first seconds). */
+      s_rc_following = true;
+      s_peer_initial_pause_deadline = 0;
+      RetryConnectQuietEnd();
+   }
+   if (own >= target + (paused ? 0 : RETRYCONNECT_FOLLOW_AHEAD)) {
+      if (!paused) {
+         kailleraPinCachedFrame();
+         PlaybackSetFastForward(false);
+         command_event(CMD_EVENT_PAUSE, NULL);
+      }
+      return;
+   }
+   if (paused)
+      command_event(CMD_EVENT_UNPAUSE, NULL);
+   PlaybackSetFastForward(target - own > RETRYCONNECT_FOLLOW_BEHIND);
+}
+
 void kailleraRetryConnectFrameTick() {
 #if defined(N02_WIN32) || defined(N02_LINUX)
    /* no-op - see kailleraRetryConnectCanControl() above */
@@ -3231,6 +3421,10 @@ void kailleraRetryConnectFrameTick() {
          s_rc_neutral_input_until      = 0;
          s_rc_state_ready_pending      = false;
          s_rc_auto_frame               = -1;
+         s_rc_following                = false;
+         s_rc_host_at_since            = 0;
+         s_rc_host_at_last             = 0;
+         s_rc_follow_at                = -1;
          RetryConnectDropResumePoint();
       }
       if (now_active && !was_active && !kailleraRetryConnectCanControl()) {
@@ -3289,6 +3483,10 @@ void kailleraRetryConnectFrameTick() {
    frame_index = 0;
    while (!s_rc_state_ready_pending && kailleraRetryConnectPollF(&action, &frame_index))
       DispatchRetryConnectAction(action, true);
+
+   /* Where the host is (host) / keeping up with it (the other PCs). */
+   RetryConnectHostAtTick();
+   RetryConnectFollowHost(false);
 #endif
 }
 
@@ -3359,6 +3557,11 @@ void kailleraRetryConnectPauseTick() {
       with the drain above) */
    RetryConnectAutoGoLiveTick();
    RetryConnectQuietTick();
+   /* A player's PC waiting for the host to play on. */
+   RetryConnectFollowHost(true);
+   /* The host paused: its news goes out at once when it plays again. */
+   if (kailleraRetryConnectCanControl())
+      s_rc_host_at_last = 0;
 #endif
 }
 
