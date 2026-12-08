@@ -24,6 +24,17 @@
    PC: no mask after it (kailleraGameCallback() clears it). */
 extern bool kailleraInputMaskOff;
 
+/* This frame's mask, worked out once per frame by kailleraInputMaskUpdate()
+   (core_run(), after the input came in) for input_state(). The mask belongs
+   to the match's first INIT_FRAMES frames: a Reconectar's replay counts them
+   by its own position (the records played), not by the frames this game ran.
+   The saved point loads on the 3rd frame, so the replay's next 117 frames
+   played with no input at all - the timeline went its own way from there
+   (TUTORIAL x TESTE, 2026-12-08: the host's state at the end matched that,
+   byte for byte, in the harness). */
+extern bool kailleraInputMaskNow;
+void kailleraInputMaskUpdate(void);
+
 #define COMMAND_SAVE_STATE 1
 #define COMMAND_LOAD_STATE 2
 #define COMMAND_RESET 3

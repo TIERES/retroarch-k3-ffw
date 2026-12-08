@@ -8241,6 +8241,8 @@ void core_run(void)
          }
 #endif
       //}
+      /* This frame's game-start input mask (input_state()) - see kaillera.h. */
+      kailleraInputMaskUpdate();
       switch (kailleraSyncFrameMode())
       {
          case KSYNC_FRAME_FROZEN:

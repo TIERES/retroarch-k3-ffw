@@ -80,15 +80,17 @@ static volatile long s_kaillera_game_serial = 0;
 
 /* See kaillera.h. */
 bool kailleraInputMaskOff = false;
+bool kailleraInputMaskNow = false;
 
 /* A Reconectar starts showing only the countdown (Walter, 2026-12-03): every
    message pushed meanwhile - the room's chat and the DLL's "WE Camp" notices,
    the sync check, the saved point's - is held here instead of going on
    screen. RetroArch shows 4 messages at a time and queues the rest, so the
    countdown's numbers waited behind them and showed late, the game already
-   running. When the countdown ends (KOsdRelease(false)) plain info is
-   dropped (it's in the Kaillera window's chat anyway) and the rest - the sync
-   check's result, warnings, errors - goes on screen. A Reconectar that turns
+   running. When the countdown ends (KOsdRelease(false)) only an error goes on
+   screen - the rest is dropped (it's in the Kaillera window's chat and in
+   kaillera_sync.log anyway): shown then, it covered the game coming back
+   (Walter, 2026-12-08: "remova os avisos apos a contagem"). A Reconectar that turns
    out manual (no saved point: the host fast-forwards and presses Enter) or
    ends before going live shows everything held, late (KOsdRelease(true)).
    The chat arrives on the DLL's thread, hence the lock. */
@@ -144,7 +146,7 @@ static void KOsdHoldBegin(void) {
    ReleaseSRWLockExclusive(&s_kosd_lock);
 }
 
-/* all: everything held goes on screen; otherwise only what isn't plain info. */
+/* all: everything held goes on screen; otherwise only an error. */
 static void KOsdRelease(bool all) {
    kosd_held_t held[KOSD_HOLD_MAX];
    int n, i;
@@ -155,7 +157,7 @@ static void KOsdRelease(bool all) {
    s_kosd_count = 0;
    ReleaseSRWLockExclusive(&s_kosd_lock);
    for (i = 0; i < n; i++) {
-      if (all || held[i].category != MESSAGE_QUEUE_CATEGORY_INFO)
+      if (all || held[i].category == MESSAGE_QUEUE_CATEGORY_ERROR)
          runloop_msg_queue_push(held[i].msg, held[i].prio, held[i].duration,
                held[i].flush, NULL, (enum message_queue_icon)held[i].icon,
                (enum message_queue_category)held[i].category);
@@ -186,6 +188,7 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
 
    s_kaillera_game_serial++; /* only this callback writes it */
    kailleraInputMaskOff = false; /* a game starts masked, on every PC */
+   kailleraInputMaskNow = true;  /* until its first frame works it out */
 
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
    /* A Reconectar: only the countdown on screen until it goes live - see
@@ -1202,6 +1205,20 @@ static int kailleraRetryConnectGetFrameIndex(void) {
       return -1;
    return kailleraRetryConnectGetFrameIndexF();
 #endif
+}
+
+/* See kaillera.h. A Reconectar's replay: the records played so far, this
+   frame's included - the match's own frame number for this input, so the
+   original's masked frames stay masked (a replay from the start) and a saved
+   point's never are. */
+void kailleraInputMaskUpdate(void) {
+   int at;
+   if (kailleraInputMaskOff)
+      kailleraInputMaskNow = false;
+   else if (kailleraRetryConnectActive() && (at = kailleraRetryConnectGetFrameIndex()) >= 0)
+      kailleraInputMaskNow = at <= INIT_FRAMES;
+   else
+      kailleraInputMaskNow = current_core_frame <= INIT_FRAMES;
 }
 
 static int kailleraRetryConnectGetTotalFrames(void) {
@@ -3142,8 +3159,8 @@ static void TickRetryConnectSequence(void) {
             /* Host and peers reach this with no frame run since loading the
                same state - start the RAM desync detector counting from here. */
             kailleraSyncRetryConnectGoLive();
-            /* The held messages: the sync check's result (and any warning)
-               now, the rest dropped - see kailleraOsdHold(). */
+            /* The held messages: dropped, but an error - nothing over the
+               game coming back (see kailleraOsdHold()). */
             if (KOsdHolding())
                KOsdRelease(false);
          } else {
