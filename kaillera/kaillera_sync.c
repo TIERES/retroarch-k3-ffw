@@ -210,6 +210,7 @@ static int                 ksync_num_players;
 static bool                ksync_playback;
 static bool                ksync_no_memcard = true; /* room's "Sem M. Card" */
 static void ksync_live_reset(void); /* placar ao vivo - section 4 */
+static void ksync_rclock_reset(void); /* the Reconectar points' clock - section 4 */
 /* PSX Multitap ports for this game: 0 = none, 1 = port 1 (3-4 players),
    2 = ports 1 and 2 (5-8 players) - see kailleraSyncGameBegin(). */
 static int                 ksync_multitap_ports;
@@ -1228,6 +1229,7 @@ void kailleraSyncGameBegin(int num_players, bool playback, bool no_memcard,
    ksync_missing_warned    = false;
    ksync_frames_since_sent = 0;
    ksync_live_reset();
+   ksync_rclock_reset();
    ksync_ram_window        = (unsigned)-1;
    ksync_frame_base        = 0;
    ksync_renumber_pending  = false;
@@ -3243,26 +3245,132 @@ static unsigned ksync_live_minute(unsigned phase, unsigned clock)
    return base + (run ? (unsigned)(((uint64_t)span * run - 1) / half) : 0);
 }
 
+/* The Reconectar points' clock without the WE Camp login (Walter,
+   2026-12-08: the list said "momento do jogo desconhecido" for two test
+   accounts): the Placar ao vivo reads the game only for a logged-in player,
+   so this reads just the period, clock and score (the same maps), twice a
+   second. A period's length is the clock where it jumps up (its kickoff); a
+   Reconectar that opens mid-half hasn't seen it - then the highest value
+   seen, rounded up to a 5-minute match's half (9000 frames: the 10-minute
+   match's 18000 is the usual). */
+#define KSYNC_RCLOCK_HALF_STEP 9000
+static struct
+{
+   const ksync_we_map *map;
+   bool     have;        /* the last sample read a match */
+   unsigned phase;       /* 0/1 the halves, 2/3 extra time, 4 the shootout */
+   unsigned clock;
+   unsigned state;       /* map->state (0xFF without it) */
+   unsigned score[2], pens[2];
+   unsigned half;        /* a half's length, from its kickoff (0 = not seen) */
+   unsigned half_et;     /* an extra time half's (0 = not seen) */
+   unsigned top;         /* the highest clock seen in a half */
+} ksync_rclock;
+
+static void ksync_rclock_reset(void)
+{
+   memset(&ksync_rclock, 0, sizeof(ksync_rclock));
+}
+
+static void ksync_rclock_sample(const uint8_t *ram, size_t size)
+{
+   const ksync_we_map *map = ksync_rclock.map;
+   const uint8_t *st;
+   unsigned period, clock, phase;
+   size_t i;
+
+   if (size != WE_RAM_SIZE)
+      return;
+   for (i = 0; !map && i < sizeof(ksync_we_maps) / sizeof(ksync_we_maps[0]); i++)
+   {
+      const ksync_we_map *m = &ksync_we_maps[i];
+      if (memcmp(ram + WE_SERIAL, m->serial, 11) == 0
+            || (memcmp(ram + m->sig[0].addr, m->sig[0].bytes, 16) == 0
+               && memcmp(ram + m->sig[1].addr, m->sig[1].bytes, 16) == 0))
+         map = ksync_rclock.map = m;
+   }
+   if (!map)
+      return;
+   st = map->scratch ? ksync_live_scratchpad() : ram;
+   if (!st || !ksync_live_valid(ram, st, map, &period, &clock))
+   {
+      ksync_rclock.have = false;
+      return;
+   }
+   phase = map->phase ? ksync_live_b(ram, st, map->phase) : period;
+   if (phase > 4)
+      phase = period;
+   /* A kickoff: the clock jumps up to the period's length. */
+   if (ksync_rclock.have && clock >= ksync_rclock.clock + KSYNC_LIVE_MIN_KICKOFF)
+   {
+      if (phase <= 1)
+         ksync_rclock.half = clock;
+      else if (phase <= 3)
+         ksync_rclock.half_et = clock;
+   }
+   if (phase <= 1 && clock > ksync_rclock.top)
+      ksync_rclock.top = clock;
+   ksync_rclock.have     = true;
+   ksync_rclock.phase    = phase;
+   ksync_rclock.clock    = clock;
+   ksync_rclock.state    = map->state ? ksync_live_b(ram, st, map->state) : 0xFF;
+   ksync_rclock.score[0] = st[map->score];
+   ksync_rclock.score[1] = st[map->score + 1];
+   ksync_rclock.pens[0]  = map->pens ? ksync_live_b(ram, st, map->pens) : 0;
+   ksync_rclock.pens[1]  = map->pens ? ksync_live_b(ram, st, map->pens + 1) : 0;
+}
+
+/* WE2002's scoreboard shows the teams as they're on the pitch: LOCAL first in
+   the 1st half, VISITA in the 2nd (seen on the Euro 2004's "1er 44:23 3-1"
+   and "2do 0:00 1-3", 2026-12-08) - the list says the score the same way. */
+static unsigned char ksync_resume_swapped(const ksync_we_map *map, unsigned phase)
+{
+   return map && strcmp(map->serial, "SLPM_870.56") == 0 && (phase == 1 || phase == 3)
+      ? RC_CLOCK_SWAPPED : 0;
+}
+
 /* The match's clock and score now (the last sample, twice a second) for a
    Reconectar point - the same period/clock/half as the state sent to WE Camp
-   (ksync_live_json()), so the list can say "32' do 2º tempo". Nothing when
-   the game isn't read (another game, or not logged into WE Camp). */
+   (ksync_live_json()), so the list can say "32' do 2º tempo"; not logged
+   into WE Camp, ksync_rclock's. Nothing for another game. */
 static void ksync_resume_clock(rc_point_clock_t *c)
 {
    const ksync_we_map *map = ksync_live.map;
 
    memset(c, 0, sizeof(*c));
-   if (!map)
-      return; /* RC_CLOCK_NONE */
-   if (!ksync_live.active || !ksync_live.have_prev)
+   if (!map || !ksync_live.active || !ksync_live.have_prev)
    {
-      c->kind = RC_CLOCK_MENU;
-      return;
+      unsigned half;
+      if (ksync_rclock.have)
+      {
+         half = ksync_rclock.half ? ksync_rclock.half
+            : (ksync_rclock.top + KSYNC_RCLOCK_HALF_STEP - 1) / KSYNC_RCLOCK_HALF_STEP * KSYNC_RCLOCK_HALF_STEP;
+         if (!half)
+            half = 2 * KSYNC_RCLOCK_HALF_STEP;
+         if (ksync_rclock.phase >= 2)
+            half = ksync_rclock.half_et ? ksync_rclock.half_et : half / 3;
+         if (half < ksync_rclock.clock)
+            half = ksync_rclock.clock;
+         c->kind     = RC_CLOCK_MATCH;
+         c->period   = (unsigned char)ksync_rclock.phase;
+         c->flags    = (ksync_rclock.state == WE_STATE_OVER ? RC_CLOCK_OVER : 0)
+            | ksync_resume_swapped(ksync_rclock.map, ksync_rclock.phase);
+         c->score[0] = (unsigned char)ksync_rclock.score[0];
+         c->score[1] = (unsigned char)ksync_rclock.score[1];
+         c->pens[0]  = (unsigned char)ksync_rclock.pens[0];
+         c->pens[1]  = (unsigned char)ksync_rclock.pens[1];
+         c->clock    = (unsigned short)(ksync_rclock.clock > 0xFFFF ? 0xFFFF : ksync_rclock.clock);
+         c->half     = (unsigned short)(half > 0xFFFF ? 0xFFFF : half);
+      }
+      else if (map || ksync_rclock.map)
+         c->kind = RC_CLOCK_MENU;
+      return; /* else RC_CLOCK_NONE */
    }
    c->kind     = RC_CLOCK_MATCH;
    c->period   = (unsigned char)(map->phase ? ksync_live.prev_phase
          : ksync_live.extra ? ksync_live.prev_period + 2 : ksync_live.prev_period);
-   c->flags    = map->state && ksync_live.prev_state == WE_STATE_OVER ? RC_CLOCK_OVER : 0;
+   c->flags    = (map->state && ksync_live.prev_state == WE_STATE_OVER ? RC_CLOCK_OVER : 0)
+      | ksync_resume_swapped(map, c->period);
    c->score[0] = (unsigned char)ksync_live.prev_score[0];
    c->score[1] = (unsigned char)ksync_live.prev_score[1];
    c->pens[0]  = (unsigned char)ksync_live.pk_pens[0];
@@ -4152,6 +4260,8 @@ void kailleraSyncAfterFrame(unsigned frame)
    ksync_live_pk_watch(ram);
    if (frame % KSYNC_LIVE_SAMPLE_FRAMES == 0)
    {
+      /* The Reconectar points' clock - logged in or not. */
+      ksync_rclock_sample(ram, size);
       if (kailleraLiveEnabledExternal())
          ksync_live_sample(ram, size, ksync_live_scratchpad(), frame);
       else if (ksync_live.active || ksync_live.have_prev)

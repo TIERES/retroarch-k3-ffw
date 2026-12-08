@@ -43,6 +43,10 @@ extern bool kailleraInputMaskOff;
 #define RC_ACTION_GO_LIVE   3
 #define RC_ACTION_REWIND_TO 4 /* reserved - not implemented yet */
 #define RC_ACTION_STATE_READY 5
+/* The host plays the replay, at frame_index (a few times a second) - the
+   other PCs play along (kailleraRetryConnectFollowHost(), kaillera.c). The
+   DLL keeps it: it never comes back from kailleraRetryConnectPoll(). */
+#define RC_ACTION_HOST_AT   8
 
 
 typedef struct {
@@ -206,7 +210,7 @@ typedef struct
 {
    unsigned char  kind;     /* RC_CLOCK_* */
    unsigned char  period;   /* 0/1 the halves, 2/3 extra time, 4 the penalty shootout */
-   unsigned char  flags;    /* RC_CLOCK_OVER */
+   unsigned char  flags;    /* RC_CLOCK_OVER, RC_CLOCK_SWAPPED */
    unsigned char  reserved;
    unsigned char  score[2];
    unsigned char  pens[2];  /* the shootout's score (period 4) */
@@ -218,6 +222,7 @@ typedef struct
 #define RC_CLOCK_MATCH 1 /* a match being played */
 #define RC_CLOCK_MENU  2 /* out of a match (menus, the result screen...) */
 #define RC_CLOCK_OVER  1 /* the referee ended the period */
+#define RC_CLOCK_SWAPPED 2 /* the game's scoreboard shows VISITA first then (WE2002's 2nd half) */
 bool kailleraResumePointSave2External(int frame, const void *state, size_t state_size,
       const void *image, size_t image_size, const rc_point_clock_t *clock, int slot);
 
