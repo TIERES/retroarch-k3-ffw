@@ -3259,31 +3259,47 @@ static void RetryConnectEndGuardTick(void) {
    where it is while it plays (RC_ACTION_HOST_AT - the DLL keeps it), and
    that PC fast-forwards while behind and waits once it's there. The host's
    pause still hands everyone its exact state (STATE_READY), as before. */
-#define RETRYCONNECT_HOST_AT_MS    250  /* the host's news, while it plays */
+/* Few messages: while the replay plays they're nearly all a player sends,
+   and a burst of lost packets the next ones don't fill (4 a second in v19,
+   while the host also sent the stream and its states) made EmuLinker-K see a
+   gap - "Jogador largou um pacote" - and ignore the game's data from then on
+   (2026-12-08). The news says whether the host fast-forwards; between two,
+   the other PC counts on the same speed. */
+#define RETRYCONNECT_HOST_AT_MS    2000 /* the host's news, playing at normal speed... */
+#define RETRYCONNECT_HOST_AT_FF_MS 500  /* ... fast-forwarding (and at once when it changes) */
 #define RETRYCONNECT_HOST_AT_AFTER 1500 /* none in the replay's first moments (the saved point loads then) */
+#define RETRYCONNECT_HOST_AT_FF    0x40000000 /* in the news' frame: fast-forwarding */
 #define RETRYCONNECT_FOLLOW_BEHIND 20   /* frames behind before fast-forwarding */
 #define RETRYCONNECT_FOLLOW_AHEAD  6    /* frames ahead of the host before waiting */
-#define RETRYCONNECT_FOLLOW_STALE  1000 /* ms without news: the host stopped */
+#define RETRYCONNECT_FOLLOW_STALE  6000 /* ms without news: the host stopped (it says PAUSE first) */
 static bool  s_rc_following     = false; /* this PC runs to keep up with the host */
 static DWORD s_rc_host_at_since = 0;     /* host: this replay's start (GetTickCount()) */
-static DWORD s_rc_host_at_last  = 0;
+static DWORD s_rc_host_at_last  = 0;     /* host: the last news (0 = send at once) */
+static bool  s_rc_host_at_ff    = false; /* host: it said fast-forwarding */
+static int   s_rc_follow_at     = -1;    /* the other PCs: the host's last news (frame)... */
+static DWORD s_rc_follow_tick   = 0;     /* ... when the host was there */
+static int   s_rc_follow_fps    = 60;    /* ... and its speed since the news before */
 
 /* Host: where it is, while its replay plays (from kailleraRetryConnectFrameTick() only). */
 static void RetryConnectHostAtTick(void) {
    DWORD now = GetTickCount();
+   bool  ff  = (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_FASTMOTION) ? true : false;
    int at;
    if (     !kailleraRetryConnectNotifyLocalControlF || !kailleraRetryConnectHostAtF
          || !kailleraRetryConnectCanControl() || s_rc_seq != RC_SEQ_NONE)
       return;
    if (s_rc_host_at_since == 0)
       s_rc_host_at_since = now ? now : 1;
-   if (     now - s_rc_host_at_since < RETRYCONNECT_HOST_AT_AFTER
-         || now - s_rc_host_at_last < RETRYCONNECT_HOST_AT_MS)
+   if (now - s_rc_host_at_since < RETRYCONNECT_HOST_AT_AFTER)
+      return;
+   if (     s_rc_host_at_last != 0 && ff == s_rc_host_at_ff
+         && now - s_rc_host_at_last < (ff ? RETRYCONNECT_HOST_AT_FF_MS : RETRYCONNECT_HOST_AT_MS))
       return;
    if ((at = kailleraRetryConnectGetFrameIndex()) < 0)
       return;
-   s_rc_host_at_last = now;
-   kailleraRetryConnectNotifyLocalControlF(RC_ACTION_HOST_AT, at);
+   s_rc_host_at_last = now ? now : 1;
+   s_rc_host_at_ff   = ff;
+   kailleraRetryConnectNotifyLocalControlF(RC_ACTION_HOST_AT, at | (ff ? RETRYCONNECT_HOST_AT_FF : 0));
 }
 
 /* A player's PC: plays, fast-forwards or waits to stay with the host. From
@@ -3303,6 +3319,7 @@ static void RetryConnectFollowHost(bool paused) {
    own    = kailleraRetryConnectGetFrameIndex();
    if (target < 0 || age > RETRYCONNECT_FOLLOW_STALE || own < 0) {
       /* The host paused (its state is on the way) or went quiet: wait here. */
+      s_rc_follow_at = -1;
       if (s_rc_following) {
          s_rc_following = false;
          if (!paused) {
@@ -3314,8 +3331,28 @@ static void RetryConnectFollowHost(bool paused) {
       }
       return;
    }
-   /* Where the host is by now, at normal speed since it said so. */
-   target += age * 60 / 1000;
+   {
+      /* Where the host is by now: its speed since it said so - normal, or
+         fast-forwarding as fast as between its last two news. */
+      bool  ff   = (target & RETRYCONNECT_HOST_AT_FF) ? true : false;
+      DWORD then = GetTickCount() - (DWORD)age;
+      target &= ~RETRYCONNECT_HOST_AT_FF;
+      if (target != s_rc_follow_at) {
+         if (!ff)
+            s_rc_follow_fps = 60;
+         else if (s_rc_follow_at >= 0 && target > s_rc_follow_at && then - s_rc_follow_tick >= 200)
+            s_rc_follow_fps = (int)((long long)(target - s_rc_follow_at) * 1000 / (long long)(then - s_rc_follow_tick));
+         else
+            s_rc_follow_fps = 300; /* just started: about 5x until the next news */
+         if (s_rc_follow_fps < 30)
+            s_rc_follow_fps = 30;
+         if (s_rc_follow_fps > 1200)
+            s_rc_follow_fps = 1200;
+         s_rc_follow_at   = target;
+         s_rc_follow_tick = then;
+      }
+      target += (int)((long long)age * s_rc_follow_fps / 1000);
+   }
    if (!s_rc_following) {
       /* The host plays again: no more own pause (the replay's first seconds). */
       s_rc_following = true;
@@ -3370,6 +3407,7 @@ void kailleraRetryConnectFrameTick() {
          s_rc_following                = false;
          s_rc_host_at_since            = 0;
          s_rc_host_at_last             = 0;
+         s_rc_follow_at                = -1;
          RetryConnectDropResumePoint();
       }
       if (now_active && !was_active && !kailleraRetryConnectCanControl()) {
@@ -3504,6 +3542,9 @@ void kailleraRetryConnectPauseTick() {
    RetryConnectQuietTick();
    /* A player's PC waiting for the host to play on. */
    RetryConnectFollowHost(true);
+   /* The host paused: its news goes out at once when it plays again. */
+   if (kailleraRetryConnectCanControl())
+      s_rc_host_at_last = 0;
 #endif
 }
 
