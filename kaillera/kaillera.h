@@ -196,6 +196,36 @@ void *kailleraFrameImageCopy(size_t *size);
 bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_size,
       const void *image, size_t image_size);
 
+/* Three points per match (Walter, 2026-12-08): the newest one (slot 0) and
+   two older ones about a minute apart (slots 1 and 2), each with the match's
+   clock and score then - the Reconectar lists them to pick from. The same 12
+   bytes as kaillera-client's ResumeClock. An older DLL only takes slot 0
+   (kailleraResumePointSave(), no clock). */
+#pragma pack(push, 1)
+typedef struct
+{
+   unsigned char  kind;     /* RC_CLOCK_* */
+   unsigned char  period;   /* 0/1 the halves, 2/3 extra time, 4 the penalty shootout */
+   unsigned char  flags;    /* RC_CLOCK_OVER */
+   unsigned char  reserved;
+   unsigned char  score[2];
+   unsigned char  pens[2];  /* the shootout's score (period 4) */
+   unsigned short clock;    /* frames left in the period */
+   unsigned short half;     /* the period's length in frames */
+} rc_point_clock_t;
+#pragma pack(pop)
+#define RC_CLOCK_NONE  0 /* not a game the Placar ao vivo reads (or not logged in) */
+#define RC_CLOCK_MATCH 1 /* a match being played */
+#define RC_CLOCK_MENU  2 /* out of a match (menus, the result screen...) */
+#define RC_CLOCK_OVER  1 /* the referee ended the period */
+bool kailleraResumePointSave2External(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size, const rc_point_clock_t *clock, int slot);
+
+/* The Reconectar's pick was "por timeline": the replay opens paused (at the
+   chosen point or its start) and the host steers - no going live by itself,
+   no messages held. */
+bool kailleraRetryConnectTimeline(void);
+
 /* Host-only: uploads `data`/`size` (a core_serialize() blob, taken the
    instant fast-forward stops - see the pause hotkey block, runloop.c) to the
    community server and, on success, notifies every other player

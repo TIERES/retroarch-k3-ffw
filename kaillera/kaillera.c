@@ -191,7 +191,8 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
    /* A Reconectar: only the countdown on screen until it goes live - see
       kailleraOsdHold(). */
    kailleraOsdReleaseAll(); /* a previous game's, if any */
-   if (kailleraRetryConnectActive())
+   /* (By the timeline the host steers - nothing to keep quiet.) */
+   if (kailleraRetryConnectActive() && !kailleraRetryConnectTimeline())
       KOsdHoldBegin();
 #endif
 
@@ -585,6 +586,9 @@ void (WINAPI* kailleraRetryConnectSeekLocalF)(int frame_index);
    kailleraResumePointSave() and kailleraRetryConnectTryResumePoint(). */
 int (WINAPI* kailleraResumePointMarkF)();
 int (WINAPI* kailleraResumePointSaveF)(int frame, const void* state, int stateSize, const void* image, int imageSize);
+int (WINAPI* kailleraResumePointSave2F)(int frame, const void* state, int stateSize, const void* image, int imageSize,
+      const void* clock, int clockSize, int slot);
+int (WINAPI* kailleraRetryConnectTimelineF)();
 int (WINAPI* kailleraRetryConnectTakeResumePointF)(void* buf, int cap, int stateSize, int* outFrame);
 /* ...and going live by itself once every PC loaded it - see
    RetryConnectAutoGoLiveTick(). */
@@ -659,6 +663,8 @@ void CloseKaillera() {
    kailleraRetryConnectSeekLocalF          = NULL;
    kailleraResumePointMarkF                = NULL;
    kailleraResumePointSaveF                = NULL;
+   kailleraResumePointSave2F               = NULL;
+   kailleraRetryConnectTimelineF           = NULL;
    kailleraRetryConnectTakeResumePointF    = NULL;
    kailleraRetryConnectStateLoadedF        = NULL;
    kailleraRetryConnectAllLoadedF          = NULL;
@@ -1027,6 +1033,8 @@ void LoadKaillera() {
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectSeekLocal");
       kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraResumePointMark");
       kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave");
+      kailleraResumePointSave2F = (int (WINAPI*)(int, const void*, int, const void*, int, const void*, int, int)) GetProcAddress(kailleraDLL, "kailleraResumePointSave2");
+      kailleraRetryConnectTimelineF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectTimeline");
       kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectTakeResumePoint");
       kailleraRetryConnectStateLoadedF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectStateLoaded");
       kailleraRetryConnectAllLoadedF = (int (WINAPI*)(int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectAllLoaded");
@@ -1073,6 +1081,8 @@ void LoadKaillera() {
       kailleraRetryConnectSeekLocalF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectSeekLocal@4");
       kailleraResumePointMarkF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraResumePointMark@0");
       kailleraResumePointSaveF = (int (WINAPI*)(int, const void*, int, const void*, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave@20");
+      kailleraResumePointSave2F = (int (WINAPI*)(int, const void*, int, const void*, int, const void*, int, int)) GetProcAddress(kailleraDLL, "_kailleraResumePointSave2@32");
+      kailleraRetryConnectTimelineF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTimeline@0");
       kailleraRetryConnectTakeResumePointF = (int (WINAPI*)(void*, int, int, int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectTakeResumePoint@16");
       kailleraRetryConnectStateLoadedF = (void (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectStateLoaded@4");
       kailleraRetryConnectAllLoadedF = (int (WINAPI*)(int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectAllLoaded@4");
@@ -2671,7 +2681,9 @@ static void RetryConnectQuietTick(void) {
 /* Host, paused on the state of `frame` - true if it will go live by itself
    (an older DLL can't tell when the others have it). */
 static bool RetryConnectAutoGoLiveArm(int frame) {
-   if (kailleraRetryConnectAllLoadedF == NULL || frame < 0)
+   /* "Reconectar por timeline" (2026-12-08): the host fast-forwards/pauses
+      from the chosen point and presses Enter, as in the first version. */
+   if (kailleraRetryConnectAllLoadedF == NULL || frame < 0 || kailleraRetryConnectTimeline())
       return false;
    s_rc_auto_frame = frame;
    s_rc_auto_since = GetTickCount();
@@ -2858,6 +2870,28 @@ bool kailleraResumePointSaveExternal(int frame, const void *state, size_t state_
 #endif
 }
 
+bool kailleraResumePointSave2External(int frame, const void *state, size_t state_size,
+      const void *image, size_t image_size, const rc_point_clock_t *clock, int slot) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   if (state_size > 0x7FFFFFFF || image_size > 0x7FFFFFFF)
+      return false;
+   if (!kailleraResumePointSave2F) /* an older DLL: the newest point only */
+      return slot == 0 && kailleraResumePointSaveExternal(frame, state, state_size, image, image_size);
+   return kailleraResumePointSave2F(frame, state, (int)state_size, image, (int)image_size,
+         clock, clock ? (int)sizeof(*clock) : 0, slot) != 0;
+#else
+   return false;
+#endif
+}
+
+bool kailleraRetryConnectTimeline(void) {
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   return kailleraRetryConnectTimelineF && kailleraRetryConnectTimelineF() != 0;
+#else
+   return false;
+#endif
+}
+
 #if !defined(N02_WIN32) && !defined(N02_LINUX)
 /* Host: the match's saved point that matches the chosen replay, taken on the
    replay's first frames (kailleraRetryConnectFrameTick() pauses for it) and
@@ -2926,8 +2960,12 @@ static void RetryConnectApplyResumePoint(void) {
       /* the frame the upload went out with (the DLL's replay position).
          Going live by itself, only the countdown shows (kailleraOsdHold()). */
       if (!RetryConnectAutoGoLiveArm(kailleraRetryConnectGetFrameIndex())) {
-         snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
-               "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+         if (kailleraRetryConnectTimeline())
+            snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido (%d:%02d, %d s antes do fim). "
+                  "Acelere/pause até o momento certo e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+         else
+            snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
+                  "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
          RetryConnectQuietEnd();
          runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       }
@@ -3025,10 +3063,15 @@ static void ApplyRetryConnectStateReady(void) {
             point, since the host's own had none (kaillera-client's
             SupplyResumePoint()). Same as its own - see RetryConnectAutoGoLiveArm(). */
          if (!RetryConnectAutoGoLiveArm(frame)) {
-            char msg[200];
+            char msg[240];
             int at = frame / 60;
-            snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
-                  "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60);
+            if (kailleraRetryConnectTimeline())
+               snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido, que veio do PC de outro "
+                     "jogador (%d:%02d). Acelere/pause até o momento certo e aperte Enter para continuar ao vivo.",
+                     at / 60, at % 60);
+            else
+               snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
+                     "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60);
             RetryConnectQuietEnd();
             runloop_msg_queue_push(msg, 1, 12 * 60, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
          }

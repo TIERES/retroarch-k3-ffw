@@ -278,13 +278,36 @@ typedef struct
    unsigned id;
    unsigned epoch;
    int      mark;
+   rc_point_clock_t clock;  /* the match's clock then - ksync_resume_clock() */
    bool     valid;
 } ksync_resume_info_t;
 static ksync_resume_info_t ksync_resume_info[KSYNC_SNAPSHOTS]; /* by id % SNAPSHOTS */
 static bool                ksync_resume_saved_any;
 static unsigned            ksync_resume_saved_id, ksync_resume_saved_epoch;
-static int                 ksync_resume_saved_mark;  /* last one the DLL wrote, 0 = none */
+static int                 ksync_resume_saved_marks[3]; /* the DLL wrote these (slot order), 0 = none */
 static void                ksync_resume_point_save(void);
+/* Older points for the Reconectar's list (Walter, 2026-12-08 - a freeze left
+   the only saved point, the newest one confirmed, frozen too). A restore
+   point leaving the ring (ksync_take_snapshot()) that every PC confirmed is
+   kept when its input count is KSYNC_RESUME_KEEP_GAP past the last one kept
+   (~30 s); the game's end saves the newest point and two older ones about
+   KSYNC_RESUME_SPACING apart (ksync_resume_point_save()). Its buffers move
+   here - no copy. Main thread only. */
+#define KSYNC_RESUME_KEEP      4
+#define KSYNC_RESUME_KEEP_GAP  (30 * 60) /* the DLL's marks: input frames */
+#define KSYNC_RESUME_SPACING   (60 * 60)
+typedef struct
+{
+   void    *data;
+   size_t   size;
+   void    *image;
+   size_t   image_size;
+   int      mark;
+   rc_point_clock_t clock;
+   bool     valid;
+} ksync_resume_keep_t;
+static ksync_resume_keep_t ksync_resume_keep[KSYNC_RESUME_KEEP];
+static void                ksync_resume_clock(rc_point_clock_t *c); /* section 4 */
 /* Per-game summary (logs\kaillera_sync.log). */
 static unsigned            ksync_snaps_taken, ksync_snaps_blob_ok,
                            ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -1142,12 +1165,18 @@ static void ksync_rollback_reset(void)
       free(ksync_snapshots[i].data);
       free(ksync_resume_info[i].image);
    }
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      free(ksync_resume_keep[i].data);
+      free(ksync_resume_keep[i].image);
+   }
    memset(ksync_snapshots, 0, sizeof(ksync_snapshots));
    memset(ksync_resume_info, 0, sizeof(ksync_resume_info));
+   memset(ksync_resume_keep, 0, sizeof(ksync_resume_keep));
    ksync_resume_saved_any    = false;
    ksync_resume_saved_id     = 0;
    ksync_resume_saved_epoch  = 0;
-   ksync_resume_saved_mark   = 0;
+   memset(ksync_resume_saved_marks, 0, sizeof(ksync_resume_saved_marks));
    ksync_snapshot_last_id    = 0;
    ksync_capture_stopped     = false;
    ksync_r_state             = KSYNC_R_NONE;
@@ -1244,10 +1273,17 @@ void kailleraSyncGameEnd(void)
             (double)ksync_snaps_usec / 1000.0 / ksync_snaps_taken,
             ksync_snaps_blob_ok, ksync_snaps_ram_ok, ksync_snaps_diff,
             ksync_rollbacks);
-   if (ksync_resume_saved_mark > 0)
+   if (ksync_resume_saved_marks[0] > 0)
+   {
+      char more[64] = "";
+      for (i = 1; i < 3; i++)
+         if (ksync_resume_saved_marks[i] > 0)
+            snprintf(more + strlen(more), sizeof(more) - strlen(more), ", %d:%02d",
+                  ksync_resume_saved_marks[i] / 3600, ksync_resume_saved_marks[i] / 60 % 60);
       snprintf(summary[summary_count++], sizeof(summary[0]),
-            "Ponto salvo para o Reconectar: %d:%02d do replay (records\\reconectar).",
-            ksync_resume_saved_mark / 3600, ksync_resume_saved_mark / 60 % 60);
+            "Pontos salvos para o Reconectar: %d:%02d%s do replay (records\\reconectar).",
+            ksync_resume_saved_marks[0] / 3600, ksync_resume_saved_marks[0] / 60 % 60, more);
+   }
    if (ksync_digest_enabled)
    {
       for (i = 0; i < KSYNC_MAX_REMOTES; i++)
@@ -1871,6 +1907,54 @@ static uint64_t ksync_hash_ram(uint64_t h, const uint8_t *p, size_t len)
 /* 5. Restore points                                                        */
 /* ------------------------------------------------------------------------ */
 
+/* The ring's point in `s` is about to be replaced: if every PC confirmed it
+   and it's KSYNC_RESUME_KEEP_GAP past the newest one kept, it joins
+   ksync_resume_keep (taking the oldest one's place when full). Main thread. */
+static void ksync_resume_keep_offer(ksync_snapshot_t *s, ksync_resume_info_t *r)
+{
+   ksync_resume_keep_t *k = NULL;
+   int  newest = 0;
+   int  i;
+   bool usable;
+
+   KSYNC_LOCK();
+   usable = ksync_snapshot_usable(s);
+   KSYNC_UNLOCK();
+   if (     !usable || !s->data || !r->valid || r->id != s->id
+         || r->epoch != s->epoch || r->mark <= 0)
+      return;
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+      if (ksync_resume_keep[i].valid && ksync_resume_keep[i].mark > newest)
+         newest = ksync_resume_keep[i].mark;
+   if (newest && r->mark < newest + KSYNC_RESUME_KEEP_GAP)
+      return;
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      ksync_resume_keep_t *c = &ksync_resume_keep[i];
+      if (!c->valid)
+      {
+         k = c;
+         break;
+      }
+      if (!k || c->mark < k->mark)
+         k = c;
+   }
+   free(k->data);
+   free(k->image);
+   k->data       = s->data;
+   k->size       = s->size;
+   k->image      = r->image;
+   k->image_size = r->image_size;
+   k->mark       = r->mark;
+   k->clock      = r->clock;
+   k->valid      = true;
+   s->data       = NULL;
+   s->size       = 0;
+   r->image      = NULL;
+   r->image_size = 0;
+   r->valid      = false;
+}
+
 /* Serializes the core into restore point `id` (current epoch) and tells the
    others its hash. Runs on the same frame on every machine - right after
    retro_run(), before any networked command - so while the game is in sync
@@ -1888,6 +1972,10 @@ static void ksync_take_snapshot(unsigned id)
 
    if (!size)
       return;
+
+   /* The point in this slot leaves the ring now - maybe kept for the
+      Reconectar's list (its buffers move there; a new one is made below). */
+   ksync_resume_keep_offer(s, &ksync_resume_info[id % KSYNC_SNAPSHOTS]);
 
    if (!s->data || s->size != size)
    {
@@ -1939,6 +2027,7 @@ static void ksync_take_snapshot(unsigned id)
       r->id    = id;
       r->epoch = ksync_epoch;
       r->mark  = kailleraResumeMarkExternal();
+      ksync_resume_clock(&r->clock);
       r->valid = r->mark > 0;
    }
 
@@ -1952,11 +2041,47 @@ static void ksync_take_snapshot(unsigned id)
    didn't (it lost power...) gets another player's. Only points taken by
    ksync_take_snapshot() have a mark - not a rollback's base point, which the
    input stream has moved past. Main thread. */
+typedef struct
+{
+   const void             *data;
+   size_t                  size;
+   const void             *image;
+   size_t                  image_size;
+   int                     mark;
+   const rc_point_clock_t *clock;
+} ksync_resume_cand_t;
+
+/* The candidate closest to `target` (input frames) at or before `max` - the
+   newer one on a tie; -1 if none. */
+static int ksync_resume_pick(const ksync_resume_cand_t *c, int n, int target, int max)
+{
+   int best = -1, i;
+   for (i = 0; i < n; i++)
+   {
+      int d, bd;
+      if (c[i].mark > max)
+         continue;
+      if (best < 0)
+      {
+         best = i;
+         continue;
+      }
+      d  = c[i].mark > target ? c[i].mark - target : target - c[i].mark;
+      bd = c[best].mark > target ? c[best].mark - target : target - c[best].mark;
+      if (d < bd || (d == bd && c[i].mark > c[best].mark))
+         best = i;
+   }
+   return best;
+}
+
 static void ksync_resume_point_save(void)
 {
+   ksync_resume_cand_t  cands[KSYNC_SNAPSHOTS + KSYNC_RESUME_KEEP];
    ksync_snapshot_t    *best = NULL;
    ksync_resume_info_t *r;
-   int i;
+   bool usable[KSYNC_SNAPSHOTS];
+   int  slot[3];
+   int  n = 0, i, k;
 
    if (!ksync_digest_enabled)
       return;
@@ -1964,7 +2089,8 @@ static void ksync_resume_point_save(void)
    for (i = 0; i < KSYNC_SNAPSHOTS; i++)
    {
       ksync_snapshot_t *s = &ksync_snapshots[i];
-      if (ksync_snapshot_usable(s) && (!best || s->id > best->id))
+      usable[i] = ksync_snapshot_usable(s);
+      if (usable[i] && (!best || s->id > best->id))
          best = s;
    }
    KSYNC_UNLOCK();
@@ -1980,9 +2106,57 @@ static void ksync_resume_point_save(void)
    r = &ksync_resume_info[best->id % KSYNC_SNAPSHOTS];
    if (!r->valid || r->id != best->id || r->epoch != best->epoch)
       return;
-   if (kailleraResumePointSaveExternal(r->mark, best->data, best->size,
-            r->image, r->image_size))
-      ksync_resume_saved_mark = r->mark;
+
+   /* Every confirmed point at hand: the ring's and the ones kept. */
+   for (i = 0; i < KSYNC_SNAPSHOTS; i++)
+   {
+      ksync_snapshot_t    *s  = &ksync_snapshots[i];
+      ksync_resume_info_t *ri = &ksync_resume_info[s->id % KSYNC_SNAPSHOTS];
+      if (!usable[i] || !s->data || !ri->valid || ri->id != s->id || ri->epoch != s->epoch)
+         continue;
+      cands[n].data       = s->data;
+      cands[n].size       = s->size;
+      cands[n].image      = ri->image;
+      cands[n].image_size = ri->image_size;
+      cands[n].mark       = ri->mark;
+      cands[n].clock      = &ri->clock;
+      n++;
+   }
+   for (i = 0; i < KSYNC_RESUME_KEEP; i++)
+   {
+      ksync_resume_keep_t *kp = &ksync_resume_keep[i];
+      if (!kp->valid || !kp->data)
+         continue;
+      cands[n].data       = kp->data;
+      cands[n].size       = kp->size;
+      cands[n].image      = kp->image;
+      cands[n].image_size = kp->image_size;
+      cands[n].mark       = kp->mark;
+      cands[n].clock      = &kp->clock;
+      n++;
+   }
+
+   /* The newest (slot 0), then about a minute before it, then about a
+      minute before that one - at least KSYNC_RESUME_KEEP_GAP apart. */
+   slot[0] = slot[1] = slot[2] = -1;
+   for (i = 0; i < n; i++)
+      if (cands[i].data == best->data)
+         slot[0] = i;
+   for (k = 1; k < 3 && slot[0] >= 0 && slot[k - 1] >= 0; k++)
+      slot[k] = ksync_resume_pick(cands, n,
+            cands[slot[k - 1]].mark - KSYNC_RESUME_SPACING,
+            cands[slot[k - 1]].mark - KSYNC_RESUME_KEEP_GAP);
+
+   for (k = 0; k < 3; k++)
+   {
+      const ksync_resume_cand_t *c;
+      if (slot[k] < 0)
+         break;
+      c = &cands[slot[k]];
+      if (kailleraResumePointSave2External(c->mark, c->data, c->size,
+               c->image, c->image_size, c->clock, k))
+         ksync_resume_saved_marks[k] = c->mark;
+   }
 }
 
 /* Compares a peer's restore point hashes with ours. Caller holds the lock.
@@ -3067,6 +3241,34 @@ static unsigned ksync_live_minute(unsigned phase, unsigned clock)
       half = half / 3 ? half / 3 : 1;
    run = clock < half ? half - clock : 0;
    return base + (run ? (unsigned)(((uint64_t)span * run - 1) / half) : 0);
+}
+
+/* The match's clock and score now (the last sample, twice a second) for a
+   Reconectar point - the same period/clock/half as the state sent to WE Camp
+   (ksync_live_json()), so the list can say "32' do 2º tempo". Nothing when
+   the game isn't read (another game, or not logged into WE Camp). */
+static void ksync_resume_clock(rc_point_clock_t *c)
+{
+   const ksync_we_map *map = ksync_live.map;
+
+   memset(c, 0, sizeof(*c));
+   if (!map)
+      return; /* RC_CLOCK_NONE */
+   if (!ksync_live.active || !ksync_live.have_prev)
+   {
+      c->kind = RC_CLOCK_MENU;
+      return;
+   }
+   c->kind     = RC_CLOCK_MATCH;
+   c->period   = (unsigned char)(map->phase ? ksync_live.prev_phase
+         : ksync_live.extra ? ksync_live.prev_period + 2 : ksync_live.prev_period);
+   c->flags    = map->state && ksync_live.prev_state == WE_STATE_OVER ? RC_CLOCK_OVER : 0;
+   c->score[0] = (unsigned char)ksync_live.prev_score[0];
+   c->score[1] = (unsigned char)ksync_live.prev_score[1];
+   c->pens[0]  = (unsigned char)ksync_live.pk_pens[0];
+   c->pens[1]  = (unsigned char)ksync_live.pk_pens[1];
+   c->clock    = (unsigned short)(ksync_live.prev_clock > 0xFFFF ? 0xFFFF : ksync_live.prev_clock);
+   c->half     = (unsigned short)(ksync_live.half > 0xFFFF ? 0xFFFF : ksync_live.half);
 }
 
 static void ksync_live_add(ksync_live_event *list, unsigned *count, const uint8_t *ram, const uint8_t *st,
