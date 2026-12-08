@@ -788,11 +788,11 @@ static void ksync_report_sidecar(const char *content, const char *cue)
 {
    char msg[256];
 
-   ksync_log("Atenção: %s está na pasta do jogo - o PCSX ReARMed joga o que esse "
-         ".cue indica, e não o %s. A verificação de sincronia usa o que ele joga.",
+   ksync_log("Atencao: %s esta na pasta do jogo - o PCSX ReARMed joga o que esse "
+         ".cue indica, e nao o %s. A verificacao de sincronia usa o que ele joga.",
          path_basename(cue), path_basename(content));
-   snprintf(msg, sizeof(msg), "Atenção: o RetroArch vai jogar o %s (está na "
-         "mesma pasta), e não o %s.", path_basename(cue), path_basename(content));
+   snprintf(msg, sizeof(msg), "Atencao: o RetroArch vai jogar o %s (esta na "
+         "mesma pasta), e nao o %s.", path_basename(cue), path_basename(content));
    runloop_msg_queue_push(msg, 1, 600, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
@@ -1096,11 +1096,11 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
       {
          /* The ISO itself is missing: the match can't even load (the game
             callback already said which file) - not a memory card problem. */
-         ksync_log("ISO não encontrada (%s): a partida não abre.", content_path);
+         ksync_log("ISO nao encontrada (%s): a partida nao abre.", content_path);
          ksync_no_memcard = true;
          return;
       }
-      ksync_log("Memory Card online: não consegui ler o jogo (%s).", content_path);
+      ksync_log("Memory Card online: nao consegui ler o jogo (%s).", content_path);
       result = -1;
    }
    else
@@ -1125,10 +1125,10 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
    {
       ksync_mc_online      = true;
       ksync_mc_empty_slots = (unsigned)kailleraMemcardEmptySlotsExternal() & 3;
-      ksync_log("Memory Card online: cartões do jogo %s prontos em %s (slot 1: %s, slot 2: %s).",
+      ksync_log("Memory Card online: cartoes do jogo %s prontos em %s (slot 1: %s, slot 2: %s).",
             content_id, ksync_mc_dir,
-            (ksync_mc_empty_slots & 1) ? "vazio" : "cartão",
-            (ksync_mc_empty_slots & 2) ? "vazio" : "cartão");
+            (ksync_mc_empty_slots & 1) ? "vazio" : "cartao",
+            (ksync_mc_empty_slots & 2) ? "vazio" : "cartao");
       if (ksync_playback && kailleraSyncMemcardsReadyHook)
          kailleraSyncMemcardsReadyHook(ksync_mc_dir, ksync_mc_empty_slots);
       return;
@@ -1139,8 +1139,8 @@ void kailleraSyncPrepareMemcards(const char *content_path, const char *core_path
       check reports the memory card difference to everyone. */
    ksync_mc_dir[0]  = '\0';
    ksync_no_memcard = true;
-   ksync_log("Memory Card online indisponível (código %d) - partida sem memory card.", result);
-   runloop_msg_queue_push("Memory Card online indisponível - esta partida vai sem memory card.",
+   ksync_log("Memory Card online indisponivel (codigo %d) - partida sem memory card.", result);
+   runloop_msg_queue_push("Memory Card online indisponivel - esta partida vai sem memory card.",
          2, 600, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
@@ -1269,8 +1269,8 @@ void kailleraSyncGameEnd(void)
    KSYNC_LOCK();
    if (ksync_digest_enabled && ksync_snaps_taken)
       snprintf(summary[summary_count++], sizeof(summary[0]),
-            "Pontos de volta: %u tirados (média %.1f ms), %u idênticos em todos "
-            "os PCs, %u só confirmados pela RAM, %u diferentes; %u volta(s) "
+            "Pontos de volta: %u tirados (media %.1f ms), %u identicos em todos "
+            "os PCs, %u so confirmados pela RAM, %u diferentes; %u volta(s) "
             "feita(s).", ksync_snaps_taken,
             (double)ksync_snaps_usec / 1000.0 / ksync_snaps_taken,
             ksync_snaps_blob_ok, ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -1294,7 +1294,7 @@ void kailleraSyncGameEnd(void)
          if (!peer->used)
             continue;
          snprintf(summary[summary_count++], sizeof(summary[0]),
-               "Fim da partida - %s: %u verificações de RAM iguais, "
+               "Fim da partida - %s: %u verificacoes de RAM iguais, "
                "%u diferentes%s.", peer->fp.nick,
                peer->digests_matched, peer->digests_mismatched,
                peer->desync_reported ? " (DESYNC)" : "");
@@ -1598,8 +1598,8 @@ static bool ksync_compare(const ksync_fingerprint_t *r, char *msg, size_t len,
 
    if (!string_is_equal(r->proto, ksync_local.proto))
    {
-      snprintf(msg, len, "Sincronia: %s usa outra versão da verificação "
-            "(RetroArch diferente) - confiram as versões.", r->nick);
+      snprintf(msg, len, "Sincronia: %s usa outra versao da verificacao "
+            "(RetroArch diferente) - confiram as versoes.", r->nick);
       *is_warning = true;
       return true;
    }
@@ -1607,24 +1607,24 @@ static bool ksync_compare(const ksync_fingerprint_t *r, char *msg, size_t len,
    if (ksync_field_differs(ksync_local.content, r->content))
       ksync_append(diff, sizeof(diff), "arquivo do jogo (ISO)");
    if (ksync_field_differs(ksync_local.core, r->core))
-      ksync_append(diff, sizeof(diff), "versão do core");
+      ksync_append(diff, sizeof(diff), "versao do core");
    if (ksync_field_differs(ksync_local.bios, r->bios))
       ksync_append(diff, sizeof(diff), "BIOS");
    if (ksync_field_differs(ksync_local.opts, r->opts))
-      ksync_append(diff, sizeof(diff), "configurações do RetroArch");
+      ksync_append(diff, sizeof(diff), "configuracoes do RetroArch");
    if (ksync_memcard_differs(ksync_local.memcard, r->memcard))
       ksync_append(diff, sizeof(diff), "memory card");
 
    if (diff[0])
    {
-      snprintf(msg, len, "ATENÇÃO: risco de DESYNC com %s - diferente: %s.",
+      snprintf(msg, len, "ATENCAO: risco de DESYNC com %s - diferente: %s.",
             r->nick, diff);
       *is_warning = true;
    }
    else
    {
       snprintf(msg, len, "Sincronia verificada com %s: mesmo jogo, core, "
-            "BIOS e configurações.", r->nick);
+            "BIOS e configuracoes.", r->nick);
       *is_warning = false;
    }
    return true;
@@ -1815,7 +1815,7 @@ void kailleraSyncFrameTick(void)
                && ksync_frames_since_sent >= KSYNC_MISSING_FRAMES)
          {
             snprintf(osd[osd_count], sizeof(osd[0]),
-                  "ATENÇÃO: %d jogador(es) não enviaram a verificação de "
+                  "ATENCAO: %d jogador(es) nao enviaram a verificacao de "
                   "sincronia (RetroArch desatualizado?).",
                   ksync_num_players - 1 - seen);
             strlcpy(log[osd_count], osd[osd_count], sizeof(log[0]));
@@ -2215,7 +2215,7 @@ static int ksync_compare_states(ksync_peer_t *peer, char (*log)[320], int max_lo
          ksync_state_mismatch_logs++;
          snprintf(log[n++], 320, "Ponto de volta %u (~%u:%02u%s): state "
                "diferente do de %s (%s x %s).", ours->id, secs / 60, secs % 60,
-               ksync_epoch ? " após a última volta" : " de partida",
+               ksync_epoch ? " apos a ultima volta" : " de partida",
                peer->fp.nick, ours->hash, theirs->hash);
       }
    }
@@ -4387,11 +4387,11 @@ static bool ksync_is_host(void)
 static void ksync_show_prompt(void)
 {
    if (ksync_is_host())
-      ksync_osd("Desync de novo - as voltas automáticas desta partida já foram "
+      ksync_osd("Desync de novo - as voltas automaticas desta partida ja foram "
             "usadas. Para voltar a momentos antes aperte " KSYNC_ROLLBACK_KEY "!",
             true, 15 * 60);
    else
-      ksync_osd("Desync de novo - as voltas automáticas desta partida já foram "
+      ksync_osd("Desync de novo - as voltas automaticas desta partida ja foram "
             "usadas. O host pode voltar a partida para momentos antes.", true,
             15 * 60);
    ksync_prompt_shown++;
@@ -4423,7 +4423,7 @@ static bool ksync_on_desync(void)
    if (!s)
    {
       ksync_log("Nenhum ponto de volta confirmado em todos os PCs - sem "
-            "opção de voltar.");
+            "opcao de voltar.");
       return false;
    }
 
@@ -4439,13 +4439,13 @@ static bool ksync_on_desync(void)
          ksync_request_restore(s->id);
       /* No message yet: the freeze (a few frames from now) says it all,
          see ksync_restore_to(). */
-      ksync_log("Desync: volta automática %u de %d para o ponto %u.",
+      ksync_log("Desync: volta automatica %u de %d para o ponto %u.",
             ksync_resumes + 1, KSYNC_AUTO_ROLLBACKS, s->id);
       return true;
    }
 
    ksync_r_auto = false;
-   ksync_log("As %d voltas automáticas já foram usadas - aguardando "
+   ksync_log("As %d voltas automaticas ja foram usadas - aguardando "
          KSYNC_ROLLBACK_KEY ".", KSYNC_AUTO_ROLLBACKS);
    return true;
 }
@@ -4464,14 +4464,14 @@ static void ksync_restore_to(unsigned id)
    if (!ksync_digest_enabled)
    {
       /* A replay or Watch Live never takes restore points of its own. */
-      ksync_log("Volta para o ponto %u ignorada (replay/espectador não tem "
+      ksync_log("Volta para o ponto %u ignorada (replay/espectador nao tem "
             "pontos de volta).", id);
       return;
    }
 
    if (!s->valid || s->id != id || s->epoch != ksync_epoch || !s->data)
    {
-      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC não tem o ponto "
+      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC nao tem o ponto "
             "%u - reiniciem a partida.", id);
       ksync_osd(msg, true, 10 * 60);
       ksync_log("%s", msg);
@@ -4498,7 +4498,7 @@ static void ksync_restore_to(unsigned id)
 
    /* Stays up through the whole countdown ("Voltando em 3..." below it). */
    snprintf(msg, sizeof(msg), "Desync detectado! Voltando a partida em %u "
-         "segundos atrás...", ksync_r_back);
+         "segundos atras...", ksync_r_back);
    ksync_osd(msg, true, (KSYNC_COUNTDOWN_SECS + 1) * 60);
 }
 
@@ -4522,7 +4522,7 @@ static void ksync_resume(void)
          || !s->data || !core_unserialize(&info))
    {
       char msg[160];
-      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC não conseguiu "
+      snprintf(msg, sizeof(msg), "Falha ao voltar: este PC nao conseguiu "
             "carregar o ponto %u - reiniciem a partida.", ksync_r_id);
       ksync_osd(msg, true, 10 * 60);
       ksync_log("%s", msg);
@@ -4602,7 +4602,7 @@ static void ksync_rollback_tick(void)
    if (key && !ksync_is_host())
    {
       if (ksync_r_state != KSYNC_R_NONE)
-         ksync_osd("Só o host (jogador 1) pode voltar a partida.", false, 2 * 60);
+         ksync_osd("So o host (jogador 1) pode voltar a partida.", false, 2 * 60);
       key = false;
    }
 
@@ -4619,9 +4619,9 @@ static void ksync_rollback_tick(void)
       {
          ksync_r_state = KSYNC_R_NONE; /* the ring stays stopped: no new offer */
          ksync_r_auto  = false;
-         ksync_osd("A volta automática não aconteceu - confirmem e reiniciem a "
+         ksync_osd("A volta automatica nao aconteceu - confirmem e reiniciem a "
                "partida.", true, 5 * 60);
-         ksync_log("A volta automática não chegou em %d s - desistindo.",
+         ksync_log("A volta automatica nao chegou em %d s - desistindo.",
                KSYNC_PROMPT_EXPIRE / 60);
          return;
       }
@@ -4639,8 +4639,8 @@ static void ksync_rollback_tick(void)
       if (++ksync_prompt_total >= KSYNC_PROMPT_EXPIRE && !ksync_r_request_pending)
       {
          ksync_r_state = KSYNC_R_NONE; /* the ring stays stopped: no new offer */
-         ksync_osd("A opção de voltar a partida expirou.", false, 3 * 60);
-         ksync_log("Ninguém apertou " KSYNC_ROLLBACK_KEY " - opção de voltar expirou.");
+         ksync_osd("A opcao de voltar a partida expirou.", false, 3 * 60);
+         ksync_log("Ninguem apertou " KSYNC_ROLLBACK_KEY " - opcao de voltar expirou.");
          return;
       }
 
@@ -4654,7 +4654,7 @@ static void ksync_rollback_tick(void)
          if (s)
             ksync_request_restore(s->id);
          else
-            ksync_osd("Não há ponto seguro para voltar.", true, 3 * 60);
+            ksync_osd("Nao ha ponto seguro para voltar.", true, 3 * 60);
       }
    }
    else if (ksync_r_state == KSYNC_R_FROZEN)
@@ -4667,7 +4667,7 @@ static void ksync_rollback_tick(void)
          if (s)
             ksync_request_restore(s->id);
          else
-            ksync_osd("Não há ponto mais antigo para voltar.", false, 2 * 60);
+            ksync_osd("Nao ha ponto mais antigo para voltar.", false, 2 * 60);
       }
 
       if (now >= ksync_r_deadline)

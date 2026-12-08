@@ -250,8 +250,8 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
       say which file, instead of only "could not read the content". */
    if (listed && !path_is_valid(fname)) {
       char msg[640];
-      snprintf(msg, sizeof(msg), "ISO não encontrada: %s - coloque o arquivo de volta ou abra o jogo pelo "
-            "\"Carregar conteúdo\" e entre na sala de novo.", fname);
+      snprintf(msg, sizeof(msg), "ISO nao encontrada: %s - coloque o arquivo de volta ou abra o jogo pelo "
+            "\"Carregar conteudo\" e entre na sala de novo.", fname);
       runloop_msg_queue_push(msg, 2, 900, true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
@@ -909,8 +909,8 @@ static int WINAPI kailleraFindOrBrowseGame(char* wantedGame) {
    if (!KailleraFindCoreForLabel(label, corePath, sizeof(corePath))) {
       char msg[400];
       snprintf(msg, sizeof(msg),
-            "Esta sala usa o núcleo \"%s\", que não foi encontrado neste RetroArch.\n\n"
-            "Instale esse núcleo (Menu principal > Atualizador online > Baixar núcleo) "
+            "Esta sala usa o nucleo \"%s\", que nao foi encontrado neste RetroArch.\n\n"
+            "Instale esse nucleo (Menu principal > Atualizador online > Baixar nucleo) "
             "e tente entrar de novo.", label[0] ? label : wantedGame);
       KailleraMessageBox(msg, MB_OK | MB_ICONWARNING);
       return 0; /* caller shows its own "not in your list" line too */
@@ -933,14 +933,14 @@ static int WINAPI kailleraFindOrBrowseGame(char* wantedGame) {
       char msg[1400];
       if (was != NULL)
          snprintf(msg, sizeof(msg),
-               "A ISO do jogo desta sala não foi encontrada no seu PC:\n\n%s\n\n"
+               "A ISO do jogo desta sala nao foi encontrada no seu PC:\n\n%s\n\n"
                "Ela estava em:\n%s\n\n"
                "O arquivo foi apagado, movido ou renomeado. Coloque a ISO de volta nessa pasta, "
-               "ou clique em OK para escolher onde ela está agora.\n\n"
+               "ou clique em OK para escolher onde ela esta agora.\n\n"
                "Use o mesmo arquivo dos outros jogadores da sala.", wantedFilename, was);
       else
          snprintf(msg, sizeof(msg),
-               "O jogo desta sala não está na sua lista do RetroArch:\n\n%s\n\n"
+               "O jogo desta sala nao esta na sua lista do RetroArch:\n\n%s\n\n"
                "Clique em OK para escolher o arquivo da ISO no seu PC.\n\n"
                "Use o mesmo arquivo dos outros jogadores da sala.", wantedFilename);
       if (KailleraMessageBox(msg, MB_OKCANCEL | MB_ICONWARNING) != IDOK)
@@ -2966,7 +2966,7 @@ static void RetryConnectApplyResumePoint(void) {
       if (!RetryConnectAutoGoLiveArm(kailleraRetryConnectGetFrameIndex())) {
          if (kailleraRetryConnectTimeline())
             snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido (%d:%02d, %d s antes do fim). "
-                  "Acelere/pause até o momento certo e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
+                  "Acelere/pause ate o momento certo e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
          else
             snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo da partida (%d:%02d, %d s antes do fim). "
                   "Confira e aperte Enter para continuar ao vivo.", at / 60, at % 60, left);
@@ -3076,7 +3076,7 @@ static void ApplyRetryConnectStateReady(void) {
             int at = frame / 60;
             if (kailleraRetryConnectTimeline())
                snprintf(msg, sizeof(msg), "Reconectar por timeline: replay aberto no ponto escolhido, que veio do PC de outro "
-                     "jogador (%d:%02d). Acelere/pause até o momento certo e aperte Enter para continuar ao vivo.",
+                     "jogador (%d:%02d). Acelere/pause ate o momento certo e aperte Enter para continuar ao vivo.",
                      at / 60, at % 60);
             else
                snprintf(msg, sizeof(msg), "Replay aberto no ponto salvo que veio do PC de outro jogador (%d:%02d). "
