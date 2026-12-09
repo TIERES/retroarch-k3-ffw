@@ -33,7 +33,7 @@
  *    WECAMP_FFMPEG_LOG       ffmpeg's stderr log        (default wecamp-ffmpeg.log)
  *    WECAMP_STREAM_OVERLAY   the players' nicks over the game, centered at
  *                            the top (default: none). A folder (agent
- *                            2026-12-10): the pieces the agent made at their
+ *                            2026-12-09): the pieces the agent made at their
  *                            final size - base2.png / base4.png (the WE Camp
  *                            bar for 1 or 2 players a side) and each player's
  *                            tag (number + nick) for every box, pN-R-S.png
