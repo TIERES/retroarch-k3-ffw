@@ -31,9 +31,19 @@
  *    WECAMP_STREAM_ABITRATE  AAC bitrate                (default 128k)
  *    WECAMP_STREAM_PRESET    x264 preset                (default ultrafast)
  *    WECAMP_FFMPEG_LOG       ffmpeg's stderr log        (default wecamp-ffmpeg.log)
- *    WECAMP_STREAM_OVERLAY   PNG put over the game, centered at the top -
- *                            the agent's overlay with the players' nicks,
- *                            already at its final size (default: none)
+ *    WECAMP_STREAM_OVERLAY   the players' nicks over the game, centered at
+ *                            the top (default: none). A folder (agent
+ *                            2026-12-10): the pieces the agent made at their
+ *                            final size - base2.png / base4.png (the WE Camp
+ *                            bar for 1 or 2 players a side) and each player's
+ *                            tag (number + nick) for every box, pN-R-S.png
+ *                            (R: u the one-bar layout, a/b the top/bottom bar;
+ *                            S: e left, d right). The boxes follow the sides
+ *                            picked at the game's controller select
+ *                            (kailleraSyncPadSides()); before that, and in
+ *                            games without that table, P1/P3 left, P2/P4
+ *                            right. A player on no side is left out.
+ *                            A PNG file instead: ffmpeg blends it as is.
  */
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
@@ -45,10 +55,12 @@
 #include <stdint.h>
 
 #include <compat/strl.h>
+#include <formats/image.h>
 
 #include "../record_driver.h"
 #include "../../runloop.h"
 #include "../../verbosity.h"
+#include "../../kaillera/kaillera_sync.h"
 
 #define WC_SLOTS          8     /* raw frames kept for the video thread */
 #define WC_AUDIO_TARGET   0.080 /* s - steady audio queue (= video delay) */
@@ -63,6 +75,8 @@ typedef struct
    unsigned w, h;
    size_t   pitch;  /* packed: w * bpp */
    double   ts;
+   uint8_t  sides[4];  /* the overlay's sides at this frame (kailleraSyncPadSides) */
+   bool     has_sides;
 } wc_slot_t;
 
 typedef struct
@@ -71,7 +85,17 @@ typedef struct
    char     ffmpeg[MAX_PATH];
    char     url[2048];
    char     log_path[MAX_PATH];
-   char     overlay[MAX_PATH]; /* "" = none */
+   char     overlay[MAX_PATH]; /* a PNG for ffmpeg; "" = none (or the kit below) */
+
+   /* The overlay kit (WECAMP_STREAM_OVERLAY = a folder), composed here. Only
+      the video thread touches comp. */
+   bool     kit;
+   struct texture_image base[2];       /* base2.png, base4.png */
+   struct texture_image tag[4][3][2];  /* player, row (u, a, b), side (e, d) */
+   unsigned kit_players;               /* tags for players 1..kit_players */
+   uint32_t *comp;                     /* the composed overlay (ARGB) */
+   unsigned comp_w, comp_h;
+   uint32_t comp_key;                  /* the arrangement in comp (0 = none yet) */
    char     vbitrate[32], abitrate[32], preset[32];
    unsigned out_w, out_h, fps;
    unsigned rate;      /* core sample rate */
@@ -223,6 +247,174 @@ static void wc_scale(const wc_t *wc, const wc_slot_t *s, uint16_t *dst)
    }
 }
 
+/* --- overlay kit: the players' nicks, following the sides picked ---------- */
+
+static bool wc_png(struct texture_image *img, const char *dir, const char *name)
+{
+   char path[MAX_PATH];
+   memset(img, 0, sizeof(*img));
+   img->supports_rgba = false; /* 0xAARRGGBB */
+   snprintf(path, sizeof(path), "%s\\%s", dir, name);
+   if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
+      return false;
+   return image_texture_load(img, path) && img->pixels;
+}
+
+static void wc_kit_free(wc_t *wc)
+{
+   unsigned p, r, s;
+   for (p = 0; p < 2; p++)
+      if (wc->base[p].pixels)
+         image_texture_free(&wc->base[p]);
+   for (p = 0; p < 4; p++)
+      for (r = 0; r < 3; r++)
+         for (s = 0; s < 2; s++)
+            if (wc->tag[p][r][s].pixels)
+               image_texture_free(&wc->tag[p][r][s]);
+   free(wc->comp);
+   wc->comp = NULL;
+   wc->kit  = false;
+}
+
+/* The two bars and every player's tag for every box (same size as the bars:
+   each tag is already in its place). Players 1..n: as many as have all six. */
+static bool wc_kit_load(wc_t *wc, const char *dir)
+{
+   static const char rows[3] = { 'u', 'a', 'b' }, sides[2] = { 'e', 'd' };
+   unsigned p, r, s;
+   char name[32];
+
+   if (!wc_png(&wc->base[0], dir, "base2.png") || !wc_png(&wc->base[1], dir, "base4.png")
+         || wc->base[0].width != wc->base[1].width || wc->base[0].height != wc->base[1].height)
+      return false;
+   wc->comp_w = wc->base[0].width;
+   wc->comp_h = wc->base[0].height;
+   for (p = 0; p < 4; p++)
+   {
+      bool all = true;
+      for (r = 0; r < 3; r++)
+         for (s = 0; s < 2; s++)
+         {
+            struct texture_image *t = &wc->tag[p][r][s];
+            snprintf(name, sizeof(name), "p%u-%c-%c.png", p + 1, rows[r], sides[s]);
+            if (!wc_png(t, dir, name) || t->width != wc->comp_w || t->height != wc->comp_h)
+               all = false;
+         }
+      if (!all)
+         break;
+      wc->kit_players = p + 1;
+   }
+   if (!wc->kit_players)
+      return false;
+   return (wc->comp = (uint32_t*)malloc((size_t)wc->comp_w * wc->comp_h * 4)) != NULL;
+}
+
+/* src over dst, both 0xAARRGGBB, not premultiplied. */
+static void wc_over(uint32_t *dst, const uint32_t *src, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+   {
+      uint32_t s = src[i], d = dst[i];
+      unsigned sa = s >> 24, k, oa;
+      if (!sa)
+         continue;
+      if (sa == 255)
+      {
+         dst[i] = s;
+         continue;
+      }
+      k  = (d >> 24) * (255 - sa) / 255; /* what's left of dst */
+      oa = sa + k;
+      if (!oa)
+         continue;
+      dst[i] = (oa << 24)
+         | ((((s >> 16) & 255) * sa + ((d >> 16) & 255) * k) / oa) << 16
+         | ((((s >>  8) & 255) * sa + ((d >>  8) & 255) * k) / oa) << 8
+         |  (((s        & 255) * sa + ( d        & 255) * k) / oa);
+   }
+}
+
+/* Composes (when the arrangement changes) and blends the overlay onto the
+   RGB565 frame, centered at the top. Left boxes: whoever picked the left
+   side (LOCAL), in number order; right boxes: the right side (VISITA). No
+   choice to read (menus, an engine without the table): P1/P3 left, P2/P4
+   right. Up to 2 a side; one a side = the one-bar layout. */
+static void wc_overlay(wc_t *wc, const wc_slot_t *s, uint16_t *dst)
+{
+   unsigned left[2], right[2], nl = 0, nr = 0, i, j, x0, w, h;
+   uint32_t key;
+   bool four;
+
+   for (i = 0; i < wc->kit_players; i++)
+   {
+      unsigned side = s->has_sides ? s->sides[i] : (i & 1);
+      if (side == 0 && nl < 2)
+         left[nl++] = i;
+      else if (side == 1 && nr < 2)
+         right[nr++] = i;
+   }
+   if (!nl && !nr)
+      return;
+   four = nl > 1 || nr > 1;
+   key  = 1u | (four ? 2u : 0u) | (s->has_sides ? 4u : 0u);
+   for (j = 0; j < 2; j++)
+   {
+      key |= (j < nl ? left[j]  + 1 : 0) << (3 + 6 * j);
+      key |= (j < nr ? right[j] + 1 : 0) << (6 + 6 * j);
+   }
+
+   if (key != wc->comp_key)
+   {
+      size_t n = (size_t)wc->comp_w * wc->comp_h;
+      char shown[64];
+      int  o = 0;
+      memcpy(wc->comp, wc->base[four ? 1 : 0].pixels, n * 4);
+      for (j = 0; j < nl; j++)
+         wc_over(wc->comp, wc->tag[left[j]][four ? 1 + j : 0][0].pixels, n);
+      for (j = 0; j < nr; j++)
+         wc_over(wc->comp, wc->tag[right[j]][four ? 1 + j : 0][1].pixels, n);
+      wc->comp_key = key;
+      o += snprintf(shown + o, sizeof(shown) - o, "esquerda");
+      for (j = 0; j < nl; j++)
+         o += snprintf(shown + o, sizeof(shown) - o, " P%u", left[j] + 1);
+      o += snprintf(shown + o, sizeof(shown) - o, ", direita");
+      for (j = 0; j < nr; j++)
+         o += snprintf(shown + o, sizeof(shown) - o, " P%u", right[j] + 1);
+      RARCH_LOG("[WE Camp]: overlay: %s (%s)\n", shown,
+            s->has_sides ? "lados escolhidos no jogo" : "ordem da sala");
+   }
+
+   w  = wc->comp_w < wc->out_w ? wc->comp_w : wc->out_w;
+   h  = wc->comp_h < wc->out_h ? wc->comp_h : wc->out_h;
+   x0 = (wc->out_w - w) / 2;
+   for (j = 0; j < h; j++)
+   {
+      const uint32_t *src = wc->comp + (size_t)j * wc->comp_w;
+      uint16_t       *row = dst + (size_t)j * wc->out_w + x0;
+      for (i = 0; i < w; i++)
+      {
+         uint32_t c = src[i];
+         unsigned a = c >> 24, p, r, g, b;
+         if (!a)
+            continue;
+         if (a == 255)
+         {
+            row[i] = (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
+            continue;
+         }
+         p = row[i];
+         r = (p >> 11) & 31; r = (r << 3) | (r >> 2);
+         g = (p >>  5) & 63; g = (g << 2) | (g >> 4);
+         b =  p        & 31; b = (b << 3) | (b >> 2);
+         r = (((c >> 16) & 255) * a + r * (255 - a)) / 255;
+         g = (((c >>  8) & 255) * a + g * (255 - a)) / 255;
+         b = (( c        & 255) * a + b * (255 - a)) / 255;
+         row[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+      }
+   }
+}
+
 /* Copies out the newest frame at least WC_AUDIO_TARGET old (or the oldest
  * kept one if all are newer). Returns false while no frame exists yet. */
 static bool wc_pick_frame(wc_t *wc, wc_slot_t *out, double now)
@@ -243,9 +435,11 @@ static bool wc_pick_frame(wc_t *wc, wc_slot_t *out, double now)
             break;
          }
       }
-      out->w     = wc->slot[pick].w;
-      out->h     = wc->slot[pick].h;
-      out->pitch = wc->slot[pick].pitch;
+      out->w         = wc->slot[pick].w;
+      out->h         = wc->slot[pick].h;
+      out->pitch     = wc->slot[pick].pitch;
+      out->has_sides = wc->slot[pick].has_sides;
+      memcpy(out->sides, wc->slot[pick].sides, sizeof(out->sides));
       memcpy(out->buf, wc->slot[pick].buf, out->pitch * out->h);
       ok = true;
    }
@@ -514,7 +708,11 @@ static bool wc_run_once(wc_t *wc, int run)
          now = wc_now();
       }
       if (wc_pick_frame(wc, &cur, now))
+      {
          wc_scale(wc, &cur, canvas);
+         if (wc->kit)
+            wc_overlay(wc, &cur, canvas);
+      }
       if (!wc_write(vpipe, ev, proc, wc->stop_evt, canvas, frame_bytes))
          break;
       k++;
@@ -608,6 +806,7 @@ static void wc_free(void *data)
    for (i = 0; i < WC_SLOTS; i++)
       free(wc->slot[i].buf);
    free(wc->ring);
+   wc_kit_free(wc);
    DeleteCriticalSection(&wc->v_cs);
    DeleteCriticalSection(&wc->a_cs);
    free(wc);
@@ -651,9 +850,22 @@ static void *wc_init(const struct record_params *params)
    if (*wc->overlay)
    {
       DWORD attr = GetFileAttributesA(wc->overlay);
+      if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+      {
+         /* the agent's kit: composed here, following the sides picked */
+         if ((wc->kit = wc_kit_load(wc, wc->overlay)))
+            RARCH_LOG("[WE Camp]: overlay %s (%ux%u, %u jogadores)\n", wc->overlay,
+                  wc->comp_w, wc->comp_h, wc->kit_players);
+         else
+         {
+            RARCH_WARN("[WE Camp]: overlay \"%s\" incomplete - streaming without it\n", wc->overlay);
+            wc_kit_free(wc);
+         }
+         wc->overlay[0] = '\0';
+      }
       /* a missing file (or a quote, which would break ffmpeg's command line)
          would stop the stream: go on without it */
-      if (strchr(wc->overlay, '"') || attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+      else if (strchr(wc->overlay, '"') || attr == INVALID_FILE_ATTRIBUTES)
       {
          RARCH_WARN("[WE Camp]: overlay \"%s\" not found - streaming without it\n", wc->overlay);
          wc->overlay[0] = '\0';
@@ -718,10 +930,12 @@ static bool wc_push_video(void *data, const struct record_video_data *vd)
    s = &wc->slot[wc->seq % WC_SLOTS];
    for (y = 0; y < vd->height; y++)
       memcpy(s->buf + y * row, (const uint8_t*)vd->data + (size_t)y * vd->pitch, row);
-   s->w     = vd->width;
-   s->h     = vd->height;
-   s->pitch = row;
-   s->ts    = wc_now();
+   s->w         = vd->width;
+   s->h         = vd->height;
+   s->pitch     = row;
+   s->ts        = wc_now();
+   /* the sides as the game has them at this frame (main thread: the RAM is the core's now) */
+   s->has_sides = wc->kit && kailleraSyncPadSides(s->sides);
    wc->seq++;
    LeaveCriticalSection(&wc->v_cs);
    return true;

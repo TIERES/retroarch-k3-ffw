@@ -6,6 +6,7 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <boolean.h>
 
 /* Kaillera only keeps the players' *inputs* in lockstep - it assumes every
@@ -96,6 +97,14 @@ void kailleraSyncAfterFrame(unsigned frame);
    DLL uploads it from the PC sending the Stream ao vivo - the broadcaster
    starts the match's YouTube live from it. */
 unsigned kailleraSyncCheckpointWanted(void);
+
+/* The WE Camp broadcaster's overlay (record_wecamp.c): the side each of
+   players 1-4 picked at the game's controller select - 0 LOCAL (left), 1
+   VISITA (right), 0xFF none - from the RAM table the Placar ao vivo reads.
+   False while there is no choice to show: an engine without the table (WE3,
+   other games) or not a pad on each side yet (menus, the DEMO). Main thread
+   (the video callback, after retro_run()). */
+bool kailleraSyncPadSides(uint8_t sides[4]);
 
 /* A player left the Kaillera game (drop callback, any thread): no new card,
    and the Reconectar's points are saved on the next frame, with no new ones

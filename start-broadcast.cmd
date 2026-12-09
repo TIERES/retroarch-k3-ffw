@@ -13,7 +13,7 @@ rem (128k), WECAMP_FFMPEG (ffmpeg.exe in PATH),
 rem WECAMP_BROADCAST_FROM_FRAME (fast-forward, not streamed, up to this frame),
 rem WECAMP_CONTROL_FILE ("stop_frame=N" ends the stream at frame N),
 rem WECAMP_LOG_NAME (log file names; default = the session id),
-rem WECAMP_STREAM_OVERLAY (PNG over the game, centered at the top: the agent's nicks overlay).
+rem WECAMP_STREAM_OVERLAY (the agent's nicks overlay folder - or a PNG - over the game, at the top).
 setlocal
 if "%~3"=="" (
   echo uso: %~nx0 SESSION_ID "ARQUIVO DO JOGO" SAIDA [SALA]

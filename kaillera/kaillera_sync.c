@@ -3645,6 +3645,35 @@ static bool ksync_live_sides(const uint8_t *ram, const ksync_we_map *map)
    return local && visita;
 }
 
+/* See kaillera_sync.h. The engine's table read straight from the RAM: the
+   broadcaster plays a Watch Live replay, where the rest of this file sleeps
+   (no RAM digests, no Placar ao vivo). */
+bool kailleraSyncPadSides(uint8_t sides[4])
+{
+   struct retro_core_t *core = &runloop_state_get_ptr()->current_core;
+   const ksync_we_map *map;
+   const uint8_t *ram;
+   size_t size;
+   unsigned i;
+
+   if (!core->retro_get_memory_data || !core->retro_get_memory_size)
+      return false;
+   ram  = (const uint8_t*)core->retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   size = core->retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+   if (!ram || size < 0x200000)
+      return false;
+   /* (WE3 needs the scratchpad to be found, but it has no table anyway.) */
+   if (!(map = ksync_live_map(ram, NULL)) || !map->pads)
+      return false;
+   for (i = 0; i < 4; i++)
+   {
+      sides[i] = ram[map->pads + i];
+      if (sides[i] != 0 && sides[i] != 1 && sides[i] != 0xFF)
+         return false;
+   }
+   return ksync_live_sides(ram, map);
+}
+
 /* A card opens: waiting for its kickoff, the host's savestate wanted for it
    (the broadcaster starts from there - kailleraSyncCheckpointWanted()). */
 static void ksync_live_card_open(unsigned frame, unsigned wait)
