@@ -97,8 +97,10 @@ void kailleraSyncAfterFrame(unsigned frame);
    starts the match's YouTube live from it. */
 unsigned kailleraSyncCheckpointWanted(void);
 
-/* A player left the Kaillera game (drop callback, any thread): no new card. */
-void kailleraSyncPlayerDropped(void);
+/* A player left the Kaillera game (drop callback, any thread): no new card,
+   and the Reconectar's points are saved on the next frame, with no new ones
+   after them (see ksync_player_left). */
+void kailleraSyncPlayerDropped(const char *nick);
 
 /* Retry-connect go-live (end of the countdown, host and peers alike): every
    side resumes from the same loaded state, so the RAM desync detector -
@@ -108,12 +110,13 @@ void kailleraSyncRetryConnectGoLive(void);
 
 /* 5./6. Restore points + rollback. Every ~10s each machine serializes the
    core at the same frame and keeps the last few, trading a hash of each.
-   When the detector finds a desync, BACKSPACE (host = player 1 only, RetroArch window
-   focused) rolls everyone back - through COMMAND_DESYNC_RESTORE in the
-   input stream, so all machines load their own copy of the same verified
-   point after the same frame - and freezes the game for a countdown in
-   which BACKSPACE goes further back; player 1 then sends COMMAND_DESYNC_RESUME
-   and everyone continues from the same frame. */
+   When the detector finds a desync, the host (player 1) sends
+   COMMAND_DESYNC_RESTORE through the input stream by itself - up to 3 times
+   per match, then only with BACKSPACE (RetroArch window focused). After that
+   same frame every machine freezes for a 3 s countdown ("Voltando em 3...",
+   BACKSPACE on the host = further back); player 1 then
+   sends COMMAND_DESYNC_RESUME and, after that same frame, every machine loads
+   its own copy of the same verified point and continues from it. */
 enum
 {
    KSYNC_FRAME_RUN = 0, /* normal frame: run the core */
