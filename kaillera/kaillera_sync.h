@@ -97,8 +97,10 @@ void kailleraSyncAfterFrame(unsigned frame);
    starts the match's YouTube live from it. */
 unsigned kailleraSyncCheckpointWanted(void);
 
-/* A player left the Kaillera game (drop callback, any thread): no new card. */
-void kailleraSyncPlayerDropped(void);
+/* A player left the Kaillera game (drop callback, any thread): no new card,
+   and the Reconectar's points are saved on the next frame, with no new ones
+   after them (see ksync_player_left). */
+void kailleraSyncPlayerDropped(const char *nick);
 
 /* Retry-connect go-live (end of the countdown, host and peers alike): every
    side resumes from the same loaded state, so the RAM desync detector -
