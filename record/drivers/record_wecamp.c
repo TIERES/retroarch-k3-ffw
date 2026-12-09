@@ -39,10 +39,11 @@
  *                            tag (number + nick) for every box, pN-R-S.png
  *                            (R: u the one-bar layout, a/b the top/bottom bar;
  *                            S: e left, d right). The boxes follow the sides
- *                            picked at the game's controller select
- *                            (kailleraSyncPadSides()); before that, and in
- *                            games without that table, P1/P3 left, P2/P4
- *                            right. A player on no side is left out.
+ *                            picked at the game's controller select (WE3:
+ *                            its Exhibition mode, inside the match) -
+ *                            kailleraSyncPadSides(); before that, and in
+ *                            other games, P1/P3 left, P2/P4 right. A player
+ *                            on no side is left out.
  *                            A PNG file instead: ffmpeg blends it as is.
  */
 

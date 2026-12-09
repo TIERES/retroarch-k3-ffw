@@ -100,10 +100,12 @@ unsigned kailleraSyncCheckpointWanted(void);
 
 /* The WE Camp broadcaster's overlay (record_wecamp.c): the side each of
    players 1-4 picked at the game's controller select - 0 LOCAL (left), 1
-   VISITA (right), 0xFF none - from the RAM table the Placar ao vivo reads.
-   False while there is no choice to show: an engine without the table (WE3,
-   other games) or not a pad on each side yet (menus, the DEMO). Main thread
-   (the video callback, after retro_run()). */
+   VISITA (right), 0xFF none - from the RAM table the Placar ao vivo reads
+   (WE2002, WE4, WE2000 U-23, J.League 2001; WE3 has none: its Exhibition
+   mode instead, inside a match - 1P vs 2P, 1-2P vs CPU on the left...).
+   False while there is no choice to show: other games, or not a pad on each
+   side yet (menus, the DEMO). Main thread (the video callback, after
+   retro_run()). */
 bool kailleraSyncPadSides(uint8_t sides[4]);
 
 /* A player left the Kaillera game (drop callback, any thread): no new card,

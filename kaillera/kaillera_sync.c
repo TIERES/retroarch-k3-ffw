@@ -3645,14 +3645,47 @@ static bool ksync_live_sides(const uint8_t *ram, const ksync_we_map *map)
    return local && visita;
 }
 
+/* WE3 has no controller table: its Exhibition menu decides who plays and 1P
+   is always the left team (found with the krec_harness, 2026-12-09). Both
+   cursors stay in the scratchpad: the MODE SELECT one (0 = EXHIBITION
+   MODE) and the Exhibition one - 0 1P vs CPU, 1 1P vs 2P, 2 1-2P vs CPU
+   (both on the left), 3 1P-CPU vs CPU, 4 CPU vs CPU (the title's DEMO sets
+   it too). Read only inside a match (map->in_match 1, or 4 for a moment as
+   the match loads - it's 2 while the game boots, when the cursor is still
+   0) and not in the DEMO. */
+#define WE3_MODE_SELECT  (WE_SCR | 0x2E1)
+#define WE3_EXHIBITION   (WE_SCR | 0x2E2)
+
+static bool ksync_we3_sides(const uint8_t *ram, const uint8_t *sc, const ksync_we_map *map,
+      uint8_t sides[4])
+{
+   static const uint8_t by_mode[4][2] = { { 0, 0xFF }, { 0, 1 }, { 0, 0 }, { 0, 0xFF } };
+   unsigned mode, in_match;
+
+   if (!map->scratch || !sc || !map->in_match)
+      return false;
+   in_match = ksync_live_b(ram, sc, map->in_match);
+   if ((in_match != 1 && in_match != 4)
+         || (map->demo && ram[map->demo] == map->demo_value)
+         || ksync_live_b(ram, sc, WE3_MODE_SELECT) != 0
+         || (mode = ksync_live_b(ram, sc, WE3_EXHIBITION)) > 3)
+      return false;
+   sides[0] = by_mode[mode][0];
+   sides[1] = by_mode[mode][1];
+   sides[2] = sides[3] = 0xFF;
+   return true;
+}
+
 /* See kaillera_sync.h. The engine's table read straight from the RAM: the
    broadcaster plays a Watch Live replay, where the rest of this file sleeps
-   (no RAM digests, no Placar ao vivo). */
+   (no RAM digests, no Placar ao vivo). Checked in the krec_harness (pads 1
+   and 2 swapped at the controller select, 2026-12-09): WE2002, WE4, WE2000
+   U-23 and J.League 2001 write 01 00 instead of 00 01 on the confirm. */
 bool kailleraSyncPadSides(uint8_t sides[4])
 {
    struct retro_core_t *core = &runloop_state_get_ptr()->current_core;
    const ksync_we_map *map;
-   const uint8_t *ram;
+   const uint8_t *ram, *sc;
    size_t size;
    unsigned i;
 
@@ -3662,9 +3695,11 @@ bool kailleraSyncPadSides(uint8_t sides[4])
    size = core->retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
    if (!ram || size < 0x200000)
       return false;
-   /* (WE3 needs the scratchpad to be found, but it has no table anyway.) */
-   if (!(map = ksync_live_map(ram, NULL)) || !map->pads)
+   sc = ksync_live_scratchpad();
+   if (!(map = ksync_live_map(ram, sc)))
       return false;
+   if (!map->pads)
+      return ksync_we3_sides(ram, sc, map, sides);
    for (i = 0; i < 4; i++)
    {
       sides[i] = ram[map->pads + i];
