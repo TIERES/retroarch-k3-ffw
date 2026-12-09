@@ -309,6 +309,16 @@ typedef struct
 } ksync_resume_keep_t;
 static ksync_resume_keep_t ksync_resume_keep[KSYNC_RESUME_KEEP];
 static void                ksync_resume_clock(rc_point_clock_t *c); /* section 4 */
+/* A player left the game (Walter, 2026-12-08): this PC may play on alone, so
+   the Reconectar's points are saved right then (kailleraSyncAfterFrame(), the
+   next frame) and no new restore point is taken after it. One taken after the
+   drop is never confirmed anyway (the player who left sends no more RAM) and
+   only pushed the confirmed ones out of the ring - ~1 min alone and the game's
+   end saved no point at all (and its input marks wrap after ~10 min). Set on
+   the DLL's thread; ksync_player_left_saved is the main thread's. */
+static volatile bool       ksync_player_left;
+static char                ksync_player_left_nick[32];
+static bool                ksync_player_left_saved;
 /* Per-game summary (logs\kaillera_sync.log). */
 static unsigned            ksync_snaps_taken, ksync_snaps_blob_ok,
                            ksync_snaps_ram_ok, ksync_snaps_diff,
@@ -1180,6 +1190,7 @@ static void ksync_rollback_reset(void)
    memset(ksync_resume_saved_marks, 0, sizeof(ksync_resume_saved_marks));
    ksync_snapshot_last_id    = 0;
    ksync_capture_stopped     = false;
+   ksync_player_left_saved   = false;
    ksync_r_state             = KSYNC_R_NONE;
    ksync_r_auto              = false;
    ksync_resumes             = 0;
@@ -1208,6 +1219,8 @@ void kailleraSyncGameBegin(int num_players, bool playback, bool no_memcard,
    memset(ksync_local_digests, 0, sizeof(ksync_local_digests));
    ksync_own_nick[0]       = '\0';
    ksync_local_msg[0]      = '\0';
+   ksync_player_left       = false;
+   ksync_player_left_nick[0] = '\0';
    ksync_num_players       = num_players;
    ksync_playback          = playback;
    ksync_no_memcard        = no_memcard;
@@ -4199,9 +4212,41 @@ unsigned kailleraSyncCheckpointWanted(void)
 }
 
 /* A player left the Kaillera game (the DLL's drop callback). */
-void kailleraSyncPlayerDropped(void)
+void kailleraSyncPlayerDropped(const char *nick)
 {
    ksync_live_dropped = true;
+   KSYNC_LOCK();
+   if (!ksync_player_left)
+      strlcpy(ksync_player_left_nick, nick ? nick : "", sizeof(ksync_player_left_nick));
+   ksync_player_left = true;
+   KSYNC_UNLOCK();
+}
+
+/* See ksync_player_left. Main thread. */
+static void ksync_player_left_save(void)
+{
+   char nick[sizeof(ksync_player_left_nick)];
+   char marks[64] = "";
+   int  i;
+
+   ksync_player_left_saved = true;
+   if (!ksync_digest_enabled)
+      return; /* a Reconectar's replay, not live yet: no point of its own */
+   KSYNC_LOCK();
+   strlcpy(nick, ksync_player_left_nick[0] ? ksync_player_left_nick : "Um jogador", sizeof(nick));
+   KSYNC_UNLOCK();
+   ksync_resume_point_save();
+   for (i = 0; i < 3; i++)
+      if (ksync_resume_saved_marks[i] > 0)
+         snprintf(marks + strlen(marks), sizeof(marks) - strlen(marks), "%s%d:%02d",
+               marks[0] ? ", " : "", ksync_resume_saved_marks[i] / 3600,
+               ksync_resume_saved_marks[i] / 60 % 60);
+   if (marks[0])
+      ksync_log("%s saiu da partida: pontos do Reconectar salvos agora (%s do replay); "
+            "nenhum ponto novo ate o fim do jogo.", nick, marks);
+   else
+      ksync_log("%s saiu da partida: nenhum ponto confirmado por todos para o Reconectar; "
+            "nenhum ponto novo ate o fim do jogo.", nick);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -4239,6 +4284,10 @@ void kailleraSyncAfterFrame(unsigned frame)
          ksync_log("Retry-connect: ao vivo a partir do frame %u - detector de "
                "RAM ativado.", frame);
    }
+
+   /* A player left: the Reconectar's points now (see ksync_player_left). */
+   if (ksync_player_left && !ksync_player_left_saved)
+      ksync_player_left_save();
 
    if (!ksync_digest_enabled || !core->retro_get_memory_data
          || !core->retro_get_memory_size)
@@ -4284,10 +4333,12 @@ void kailleraSyncAfterFrame(unsigned frame)
             (size - start < slice) ? size - start : slice);
 
    /* A restore point every KSYNC_SNAPSHOT_FRAMES - but not once a desync
-      was seen: the ring has to keep the points from before it. */
+      was seen: the ring has to keep the points from before it. Nor once a
+      player left (ksync_player_left). */
    if (     frame >= KSYNC_SNAPSHOT_FRAMES
          && frame % KSYNC_SNAPSHOT_FRAMES == 0
          && !ksync_capture_stopped
+         && !ksync_player_left_saved
          && ksync_r_state == KSYNC_R_NONE)
       ksync_take_snapshot(frame / KSYNC_SNAPSHOT_FRAMES);
 

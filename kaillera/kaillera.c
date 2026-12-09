@@ -367,8 +367,9 @@ static void WINAPI kailleraClientDroppedCallback(char* nick, int playernb)
    new_msg[0] = '\0';
    snprintf(new_msg, sizeof(new_msg), "Dropped: %s (Player %i)", nick, playernb);
    runloop_msg_queue_push(new_msg, 0, 5 * 60, false, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-   /* Placar ao vivo: no new card without both players in the game. */
-   kailleraSyncPlayerDropped();
+   /* Placar ao vivo: no new card without both players in the game. The
+      Reconectar's points: saved now (kaillera_sync.c). */
+   kailleraSyncPlayerDropped(nick);
 }
 
 
