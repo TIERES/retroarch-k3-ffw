@@ -31,6 +31,9 @@
  *    WECAMP_STREAM_ABITRATE  AAC bitrate                (default 128k)
  *    WECAMP_STREAM_PRESET    x264 preset                (default ultrafast)
  *    WECAMP_FFMPEG_LOG       ffmpeg's stderr log        (default wecamp-ffmpeg.log)
+ *    WECAMP_STREAM_OVERLAY   PNG put over the game, centered at the top -
+ *                            the agent's overlay with the players' nicks,
+ *                            already at its final size (default: none)
  */
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
@@ -68,6 +71,7 @@ typedef struct
    char     ffmpeg[MAX_PATH];
    char     url[2048];
    char     log_path[MAX_PATH];
+   char     overlay[MAX_PATH]; /* "" = none */
    char     vbitrate[32], abitrate[32], preset[32];
    unsigned out_w, out_h, fps;
    unsigned rate;      /* core sample rate */
@@ -359,9 +363,14 @@ fail:
 
 static HANDLE wc_spawn_ffmpeg(wc_t *wc, const char *vpipe, const char *apipe, int run)
 {
-   char cmd[8192], bufsize[32];
+   char cmd[8192], bufsize[32], ov_in[MAX_PATH + 16];
    const char *fmt = (!strncmp(wc->url, "rtmp://", 7) || !strncmp(wc->url, "rtmps://", 8))
       ? "-f flv -flvflags no_duration_filesize " : "";
+   /* The overlay is a 3rd input (one PNG frame: the overlay filter keeps
+      repeating it) blended over the game, centered at the top. */
+   const char *map = *wc->overlay
+      ? "-filter_complex \"[0:v][2:v]overlay=(W-w)/2:0[v]\" -map \"[v]\" -map 1:a "
+      : "-map 0:v -map 1:a ";
    SECURITY_ATTRIBUTES sa;
    STARTUPINFOA si;
    PROCESS_INFORMATION pi;
@@ -369,13 +378,16 @@ static HANDLE wc_spawn_ffmpeg(wc_t *wc, const char *vpipe, const char *apipe, in
    BOOL ok;
 
    wc_double_rate(wc->vbitrate, bufsize, sizeof(bufsize));
+   ov_in[0] = '\0';
+   if (*wc->overlay)
+      snprintf(ov_in, sizeof(ov_in), "-i \"%s\" ", wc->overlay);
    snprintf(cmd, sizeof(cmd),
          "\"%s\" -hide_banner -nostdin -loglevel warning -stats -stats_period 10 "
          "-probesize 32 -analyzeduration 0 -thread_queue_size 64 "
          "-f rawvideo -pix_fmt rgb565le -s %ux%u -framerate %u -i \"%s\" "
          "-probesize 32 -analyzeduration 0 -thread_queue_size 1024 "
          "-f s16le -ar %u -ac 2 -i \"%s\" "
-         "-map 0:v -map 1:a "
+         "%s%s"
          "-c:v libx264 -preset %s -b:v %s -maxrate %s -bufsize %s "
          "-g %u -keyint_min %u -sc_threshold 0 -pix_fmt yuv420p "
          "-c:a aac -b:a %s -ar %u "
@@ -383,6 +395,7 @@ static HANDLE wc_spawn_ffmpeg(wc_t *wc, const char *vpipe, const char *apipe, in
          wc->ffmpeg,
          wc->out_w, wc->out_h, wc->fps, vpipe,
          wc->rate, apipe,
+         ov_in, map,
          wc->preset, wc->vbitrate, wc->vbitrate, bufsize,
          wc->fps * 2, wc->fps * 2,
          wc->abitrate, wc->rate,
@@ -634,6 +647,20 @@ static void *wc_init(const struct record_params *params)
    wc->fps = (unsigned)atoi(tmp);
    if (wc->fps < 10 || wc->fps > 60)
       wc->fps = 30;
+   wc_env("WECAMP_STREAM_OVERLAY", wc->overlay, sizeof(wc->overlay), "");
+   if (*wc->overlay)
+   {
+      DWORD attr = GetFileAttributesA(wc->overlay);
+      /* a missing file (or a quote, which would break ffmpeg's command line)
+         would stop the stream: go on without it */
+      if (strchr(wc->overlay, '"') || attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+      {
+         RARCH_WARN("[WE Camp]: overlay \"%s\" not found - streaming without it\n", wc->overlay);
+         wc->overlay[0] = '\0';
+      }
+      else
+         RARCH_LOG("[WE Camp]: overlay %s\n", wc->overlay);
+   }
 
    wc->rate = (unsigned)(params->samplerate + 0.5);
    if (wc->rate < 8000 || wc->rate > 192000)

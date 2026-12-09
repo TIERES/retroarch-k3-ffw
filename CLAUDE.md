@@ -13,7 +13,7 @@ Purpose: run a headless Watch Live spectator for a WE Camp match. RetroArch must
 - `WECAMP_WATCH_ROOM=<display name>` is optional.
 - `WECAMP_STREAM_URL=<rtmp://... or file>` turns on the stream output. Without it, the worker only watches.
 - `WECAMP_BROADCASTER_START_TIMEOUT=<s>` (default 120): quit if the Watch Live game has not started by then.
-- Stream options (all optional): `WECAMP_FFMPEG`, `WECAMP_STREAM_SIZE` (960x720), `WECAMP_STREAM_FPS` (30), `WECAMP_STREAM_VBITRATE` (4000k), `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_FFMPEG_LOG`.
+- Stream options (all optional): `WECAMP_FFMPEG`, `WECAMP_STREAM_SIZE` (960x720), `WECAMP_STREAM_FPS` (30), `WECAMP_STREAM_VBITRATE` (4000k), `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_FFMPEG_LOG`, `WECAMP_STREAM_OVERLAY` (PNG blended over the game by ffmpeg, centered at the top; the broadcaster agent writes the players' nicks into it - a missing file just streams without it).
 
 `kaillera/kaillera.c` resolves the optional `kailleraWatchSession` DLL export and loads `kailleraclient.dll`; the broadcaster build of that DLL sees the same environment and starts Watch Live without opening the Kaillera lobby window. Keep the state pump active: it advances the existing `KSSDFA` transitions and invokes RetroArch's game callback.
 
