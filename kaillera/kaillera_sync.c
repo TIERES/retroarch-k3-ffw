@@ -2282,7 +2282,7 @@ typedef struct
    size_t   roster_team;  /* WE3: one roster per team at roster[0] + team x this, not per side */
    unsigned roster_len;
    unsigned name_len;
-   size_t   pads;         /* pads 1-4: 0 LOCAL, 1 VISITA, FF none (0 = no table: 1P LOCAL, 2P VISITA) */
+   size_t   pads;         /* controller select's table, 12 bytes (ksync_live_pad_sides(); 0 = none: 1P LOCAL, 2P VISITA) */
    /* Team select screen only (the match overwrites them): a pointer per team
       to its name and either a pointer per team to its 3-letter code or the
       codes themselves, team 0 last, 4 bytes each ending at sel_codes (0 =
@@ -3172,20 +3172,54 @@ static void ksync_live_capture_names(const uint8_t *ram, const uint8_t *st,
    ksync_live.have_names = true;
 }
 
+/* Each pad's side - pads 1-4 = Kaillera players 1-4 (kailleraSyncSlotForPort()):
+   0 LOCAL, 1 VISITA, FF none. map->pads is written at the controller select's
+   confirm, by line (LOCAL's first), 4 bytes each: the pad on the line (0-3 =
+   1A, 2, 1B, 1C; FF none), the line's side and its partner's line. Its first
+   4 bytes only look like the sides in a 1x1: Walter's 2x2 of 2026-12-10
+   (1A+1B LOCAL x 2+1C VISITA) wrote 00 02 01 03 / 00 00 01 01 / 01 00 03 02,
+   and 1A alone against the computer on VISITA 00 FF FF FF / 01 FF FF FF.
+   The same in WE2002, WE4, WE2000 U-23 and J.League 2001 (krec_harness with
+   a multitap, 2026-12-11). No table (WE3): 1P LOCAL, 2P VISITA. False: not
+   that table (menus' leftovers). */
+static bool ksync_live_pad_sides(const uint8_t *ram, const ksync_we_map *map, uint8_t sides[4])
+{
+   unsigned line;
+
+   sides[0] = 0;
+   sides[1] = 1;
+   sides[2] = sides[3] = 0xFF;
+   if (!map->pads)
+      return true;
+   sides[0] = sides[1] = 0xFF;
+   for (line = 0; line < 4; line++)
+   {
+      unsigned pad  = ram[map->pads + line];
+      unsigned side = ram[map->pads + 4 + line];
+      if (pad == 0xFF)
+         continue;
+      if (pad >= 8 || side > 1)
+         return false;
+      if (pad < 4)
+         sides[pad] = (uint8_t)side;
+   }
+   return true;
+}
+
 /* Does the RAM hold a match of this engine? (Its menus, with leftovers
    there, fail one of these.) st = where team_id/period/clock/score are. */
 static bool ksync_live_valid(const uint8_t *ram, const uint8_t *st,
       const ksync_we_map *map, unsigned *period, unsigned *clock)
 {
    unsigned side, i, gs = map->goal_size;
+   uint8_t sides[4];
 
    *period = st[map->period];
    *clock  = ksync_live_u16(st, map->clock);
    if (*period > 4)
       return false;
-   for (i = 0; i < 4 && map->pads; i++)
-      if (ram[map->pads + i] != 0 && ram[map->pads + i] != 1 && ram[map->pads + i] != 0xFF)
-         return false;
+   if (!ksync_live_pad_sides(ram, map, sides))
+      return false;
    for (side = 0; side < 2; side++)
    {
       const uint8_t *goals = ram + map->goals[side];
@@ -3215,7 +3249,11 @@ static uint32_t ksync_live_sig(const uint8_t *ram, const uint8_t *st, const ksyn
    KSYNC_LIVE_MIX(ksync_live.goal_og[0], 0, 32);
    KSYNC_LIVE_MIX(ksync_live.goal_og[1], 0, 32);
    if (map->pads)
-      KSYNC_LIVE_MIX(ram, map->pads, 4);
+   {
+      uint8_t sides[4];
+      ksync_live_pad_sides(ram, map, sides);
+      KSYNC_LIVE_MIX(sides, 0, 4);
+   }
    h = (h ^ ksync_live_team(st, map, 0)) * 16777619u;
    h = (h ^ ksync_live_team(st, map, 1)) * 16777619u;
    KSYNC_LIVE_MIX(st, map->score, 2);
@@ -3513,8 +3551,7 @@ static int ksync_live_events_json(char *out, size_t cap, const char *field,
 static bool ksync_live_json(const uint8_t *ram, const uint8_t *st, const ksync_we_map *map,
       unsigned frame, unsigned period, unsigned clock, bool final, char *out, size_t cap)
 {
-   static const uint8_t no_pads[4] = { 0, 1, 0xFF, 0xFF }; /* 1P LOCAL, 2P VISITA */
-   const uint8_t *pads = map->pads ? ram + map->pads : no_pads;
+   uint8_t pads[4];
    unsigned side, i, gs = map->goal_size;
    unsigned phase = map->phase ? ksync_live_b(ram, st, map->phase) : 0;
    bool shootout  = map->phase && phase == 4;
@@ -3522,7 +3559,10 @@ static bool ksync_live_json(const uint8_t *ram, const uint8_t *st, const ksync_w
       (WE2002's, WE3's period); the others, extra time as seen (ksync_live.extra). */
    unsigned sent = final ? (shootout ? 4 : period)
                  : map->phase ? phase : ksync_live.extra ? period + 2 : period;
-   int n = snprintf(out, cap, "{\"v\":2,\"engine\":\"%s\",\"content\":\"%s\",\"kickoff\":%u,"
+   int n;
+
+   ksync_live_pad_sides(ram, map, pads);
+   n = snprintf(out, cap, "{\"v\":2,\"engine\":\"%s\",\"content\":\"%s\",\"kickoff\":%u,"
          "\"frame\":%u,\"period\":%u,\"clock\":%u,\"half\":%u,\"final\":%d,"
          "\"pads\":[%u,%u,%u,%u],",
          map->serial, ksync_local.content, ksync_live.kickoff, frame, sent, clock,
@@ -3628,19 +3668,22 @@ static bool ksync_live_json(const uint8_t *ram, const uint8_t *st, const ksync_w
    DLL (kailleraLiveMatch(), which sends them to WE Camp), plus a state
    every 15 s for the card's clock. */
 /* A pad on each side (the players picked the sides and teams) - the game's
-   DEMO (CPU x CPU, left alone at the title screen) has none. Engines without
-   the table: always. */
+   DEMO (CPU x CPU, left alone at the title screen) has none, nor does a
+   match against the computer. Engines without the table: always. */
 static bool ksync_live_sides(const uint8_t *ram, const ksync_we_map *map)
 {
    bool local = false, visita = false;
+   uint8_t sides[4];
    unsigned i;
 
    if (!map->pads)
       return true;
+   if (!ksync_live_pad_sides(ram, map, sides))
+      return false;
    for (i = 0; i < 4; i++)
    {
-      local  |= ram[map->pads + i] == 0;
-      visita |= ram[map->pads + i] == 1;
+      local  |= sides[i] == 0;
+      visita |= sides[i] == 1;
    }
    return local && visita;
 }
@@ -3727,10 +3770,12 @@ static void ksync_live_start(const uint8_t *ram, const uint8_t *st, const ksync_
 static bool ksync_live_wait_json(const uint8_t *ram, const ksync_we_map *map, unsigned frame,
       const char *extra, char *out, size_t cap)
 {
-   static const uint8_t no_pads[4] = { 0, 1, 0xFF, 0xFF }; /* 1P LOCAL, 2P VISITA */
-   const uint8_t *pads = map->pads ? ram + map->pads : no_pads;
+   uint8_t pads[4];
    unsigned side;
-   int n = snprintf(out, cap, "{\"v\":2,\"engine\":\"%s\",\"content\":\"%s\",%s\"setup\":%u,\"waiting\":%u,"
+   int n;
+
+   ksync_live_pad_sides(ram, map, pads);
+   n = snprintf(out, cap, "{\"v\":2,\"engine\":\"%s\",\"content\":\"%s\",%s\"setup\":%u,\"waiting\":%u,"
          "\"kickoff\":0,\"frame\":%u,\"period\":0,\"clock\":0,\"half\":%u,\"final\":0,"
          "\"pads\":[%u,%u,%u,%u],\"teams\":[",
          map->serial, ksync_local.content, extra, ksync_live.card, ksync_live.card_wait, frame,
@@ -3839,7 +3884,11 @@ static void ksync_live_wait_watch(const uint8_t *ram, const uint8_t *st, const k
    }
    sig = ksync_live.wait_team[0] | ksync_live.wait_team[1] << 8 | ksync_live.card_wait << 16;
    if (map->pads)
-      sig ^= ksync_live_u32(ram, map->pads) * 16777619u;
+   {
+      uint8_t sides[4];
+      ksync_live_pad_sides(ram, map, sides);
+      sig ^= ksync_live_u32(sides, 0) * 16777619u;
+   }
    if (ksync_live.card_sent && sig == ksync_live.wait_sig
          && frame - ksync_live.wait_sent < KSYNC_LIVE_HEARTBEAT_FRAMES)
       return;
