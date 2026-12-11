@@ -3721,16 +3721,17 @@ static bool ksync_we3_sides(const uint8_t *ram, const uint8_t *sc, const ksync_w
 
 /* See kaillera_sync.h. The engine's table read straight from the RAM: the
    broadcaster plays a Watch Live replay, where the rest of this file sleeps
-   (no RAM digests, no Placar ao vivo). Checked in the krec_harness (pads 1
-   and 2 swapped at the controller select, 2026-12-09): WE2002, WE4, WE2000
-   U-23 and J.League 2001 write 01 00 instead of 00 01 on the confirm. */
+   (no RAM digests, no Placar ao vivo). The table is read by line, as the
+   Placar ao vivo does (ksync_live_pad_sides()): its first bytes are the pad
+   on each line, which only look like the sides in a 1x1 (pads 1 and 2
+   swapped at the controller select: 01 00 instead of 00 01, krec_harness
+   2026-12-09) - a 2x2 put 1B on the right (2026-12-11). */
 bool kailleraSyncPadSides(uint8_t sides[4])
 {
    struct retro_core_t *core = &runloop_state_get_ptr()->current_core;
    const ksync_we_map *map;
    const uint8_t *ram, *sc;
    size_t size;
-   unsigned i;
 
    if (!core->retro_get_memory_data || !core->retro_get_memory_size)
       return false;
@@ -3743,13 +3744,8 @@ bool kailleraSyncPadSides(uint8_t sides[4])
       return false;
    if (!map->pads)
       return ksync_we3_sides(ram, sc, map, sides);
-   for (i = 0; i < 4; i++)
-   {
-      sides[i] = ram[map->pads + i];
-      if (sides[i] != 0 && sides[i] != 1 && sides[i] != 0xFF)
-         return false;
-   }
-   return ksync_live_sides(ram, map);
+   /* (ksync_live_sides(): a pad on each side - not the menus, nor the DEMO.) */
+   return ksync_live_pad_sides(ram, map, sides) && ksync_live_sides(ram, map);
 }
 
 /* A card opens: waiting for its kickoff, the host's savestate wanted for it
