@@ -210,6 +210,7 @@ static int                 ksync_num_players;
 static bool                ksync_playback;
 static bool                ksync_no_memcard = true; /* room's "Sem M. Card" */
 static void ksync_live_reset(void); /* placar ao vivo - section 4 */
+static bool ksync_engine_reported;  /* the WE engine told to the DLL - section 4 */
 static void ksync_rclock_reset(void); /* the Reconectar points' clock - section 4 */
 /* PSX Multitap ports for this game: 0 = none, 1 = port 1 (3-4 players),
    2 = ports 1 and 2 (5-8 players) - see kailleraSyncGameBegin(). */
@@ -1243,6 +1244,7 @@ void kailleraSyncGameBegin(int num_players, bool playback, bool no_memcard,
    ksync_frames_since_sent = 0;
    ksync_live_reset();
    ksync_rclock_reset();
+   ksync_engine_reported   = false;
    ksync_ram_window        = (unsigned)-1;
    ksync_frame_base        = 0;
    ksync_renumber_pending  = false;
@@ -3012,22 +3014,46 @@ static void ksync_live_left(unsigned frame)
 }
 
 /* The engine running - from the executable name the kernel keeps or, for
-   patches that renamed it, from two pieces of the engine's code - kept for
-   the session once found. NULL for any other game (or WE3 without the
-   scratchpad). */
-static const ksync_we_map *ksync_live_map(const uint8_t *ram, const uint8_t *scratch)
+   patches that renamed it, from two pieces of the engine's code. NULL for
+   any other game. ksync_live_map() keeps it for the session once found
+   (NULL there too for WE3 without the scratchpad). */
+static const ksync_we_map *ksync_we_find(const uint8_t *ram)
 {
    size_t i;
 
-   for (i = 0; !ksync_live.map && i < sizeof(ksync_we_maps) / sizeof(ksync_we_maps[0]); i++)
+   for (i = 0; i < sizeof(ksync_we_maps) / sizeof(ksync_we_maps[0]); i++)
    {
       const ksync_we_map *m = &ksync_we_maps[i];
       if (memcmp(ram + WE_SERIAL, m->serial, 11) == 0
             || (memcmp(ram + m->sig[0].addr, m->sig[0].bytes, 16) == 0
                && memcmp(ram + m->sig[1].addr, m->sig[1].bytes, 16) == 0))
-         ksync_live.map = m;
+         return m;
    }
+   return NULL;
+}
+
+static const ksync_we_map *ksync_live_map(const uint8_t *ram, const uint8_t *scratch)
+{
+   if (!ksync_live.map)
+      ksync_live.map = ksync_we_find(ram);
    return ksync_live.map && ksync_live.map->scratch && !scratch ? NULL : ksync_live.map;
+}
+
+/* The DLL's WE Camp notice ("Contas verificadas..." / "NAO serao
+   registrados") is only for a Winning Eleven engine: it is told which one as
+   soon as the game's RAM shows it - logged in or not, once per game
+   (ksync_engine_reported, cleared at the game's start). */
+static void ksync_engine_watch(const uint8_t *ram, size_t size)
+{
+   const ksync_we_map *m;
+
+   if (ksync_engine_reported || size != WE_RAM_SIZE)
+      return;
+   m = ksync_we_find(ram);
+   if (!m)
+      return;
+   ksync_engine_reported = true;
+   kailleraGameEngineExternal(m->label);
 }
 
 /* The PS1 scratchpad from the core's memory map (pcsx_rearmed publishes it)
@@ -4360,6 +4386,7 @@ void kailleraSyncAfterFrame(unsigned frame)
    {
       /* The Reconectar points' clock - logged in or not. */
       ksync_rclock_sample(ram, size);
+      ksync_engine_watch(ram, size);
       if (kailleraLiveEnabledExternal())
          ksync_live_sample(ram, size, ksync_live_scratchpad(), frame);
       else if (ksync_live.active || ksync_live.have_prev)

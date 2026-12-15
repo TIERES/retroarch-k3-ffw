@@ -571,6 +571,20 @@ void kailleraLiveMatchExternal(const char* stateJson)
 #endif
 }
 
+/* The game running is a Winning Eleven engine (WE3, WE4, WE2000, WE2001,
+   WE2002 or a patch of one) - kaillera_sync.c says so once per game, logged
+   in or not. The DLL only shows its WE Camp notice ("Contas verificadas..." /
+   "NAO serao registrados") for these. Older DLLs: nothing. */
+void (WINAPI* kailleraGameEngineF)(const char* engine);
+
+void kailleraGameEngineExternal(const char* engine)
+{
+#if !defined(N02_WIN32) && !defined(N02_LINUX)
+   if (kailleraGameEngineF != NULL)
+      kailleraGameEngineF(engine);
+#endif
+}
+
 /* retry-connect - optional, same GetProcAddress-if-present convention as
    kailleraIsPlaybackModeF above. See kaillera.h. */
 int (WINAPI* kailleraRetryConnectCanControlF)();
@@ -657,6 +671,7 @@ void CloseKaillera() {
    kailleraMemcardEmptySlotsF              = NULL;
    kailleraLiveMatchF                      = NULL;
    kailleraLiveEnabledF                    = NULL;
+   kailleraGameEngineF                     = NULL;
    kailleraRetryConnectCanControlF         = NULL;
    kailleraRetryConnectNotifyLocalControlF = NULL;
    kailleraRetryConnectPollF               = NULL;
@@ -1028,6 +1043,7 @@ void LoadKaillera() {
       kailleraMemcardEmptySlotsF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraMemcardEmptySlots");
       kailleraLiveMatchF = (void (WINAPI*)(const char*)) GetProcAddress(kailleraDLL, "kailleraLiveMatch");
       kailleraLiveEnabledF = (int (WINAPI*)(void)) GetProcAddress(kailleraDLL, "kailleraLiveEnabled");
+      kailleraGameEngineF = (void (WINAPI*)(const char*)) GetProcAddress(kailleraDLL, "kailleraGameEngine");
       kailleraRetryConnectCanControlF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "kailleraRetryConnectCanControl");
       kailleraRetryConnectNotifyLocalControlF = (void (WINAPI*)(int, int)) GetProcAddress(kailleraDLL, "kailleraRetryConnectNotifyLocalControl");
       kailleraRetryConnectPollF = (int (WINAPI*)(int*, int*)) GetProcAddress(kailleraDLL, "kailleraRetryConnectPoll");
@@ -1077,6 +1093,7 @@ void LoadKaillera() {
       kailleraMemcardEmptySlotsF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraMemcardEmptySlots@0");
       kailleraLiveMatchF = (void (WINAPI*)(const char*)) GetProcAddress(kailleraDLL, "_kailleraLiveMatch@4");
       kailleraLiveEnabledF = (int (WINAPI*)(void)) GetProcAddress(kailleraDLL, "_kailleraLiveEnabled@0");
+      kailleraGameEngineF = (void (WINAPI*)(const char*)) GetProcAddress(kailleraDLL, "_kailleraGameEngine@4");
       kailleraRetryConnectCanControlF = (int (WINAPI*)()) GetProcAddress(kailleraDLL, "_kailleraRetryConnectCanControl@0");
       kailleraRetryConnectNotifyLocalControlF = (void (WINAPI*)(int, int)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectNotifyLocalControl@8");
       kailleraRetryConnectPollF = (int (WINAPI*)(int*, int*)) GetProcAddress(kailleraDLL, "_kailleraRetryConnectPoll@8");
