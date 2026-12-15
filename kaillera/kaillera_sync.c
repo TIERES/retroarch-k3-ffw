@@ -3730,7 +3730,8 @@ bool kailleraSyncPadSides(uint8_t sides[4])
 {
    struct retro_core_t *core = &runloop_state_get_ptr()->current_core;
    const ksync_we_map *map;
-   const uint8_t *ram, *sc;
+   const uint8_t *ram, *sc, *st;
+   unsigned period, clock, phase, i;
    size_t size;
 
    if (!core->retro_get_memory_data || !core->retro_get_memory_size)
@@ -3743,9 +3744,32 @@ bool kailleraSyncPadSides(uint8_t sides[4])
    if (!(map = ksync_live_map(ram, sc)))
       return false;
    if (!map->pads)
-      return ksync_we3_sides(ram, sc, map, sides);
+   {
+      if (!ksync_we3_sides(ram, sc, map, sides))
+         return false;
+   }
    /* (ksync_live_sides(): a pad on each side - not the menus, nor the DEMO.) */
-   return ksync_live_pad_sides(ram, map, sides) && ksync_live_sides(ram, map);
+   else if (!ksync_live_pad_sides(ram, map, sides) || !ksync_live_sides(ram, map))
+      return false;
+
+   /* The teams change ends at half time (and again in extra time): in the
+      2nd half (phase 1) and extra time's 2nd half (3) LOCAL plays on the
+      right - the game's scoreboard swaps its flags too (WE2002, ProfOneTwo x
+      luiz, 2026-12-14) - so the overlay's boxes follow the pitch: each
+      player's side flips. Phase as the Reconectar's clock reads it
+      (ksync_resume_clock()); no match in the RAM (menus): as picked. */
+   st = map->scratch ? sc : ram;
+   if (st && ksync_live_valid(ram, st, map, &period, &clock))
+   {
+      phase = map->phase ? ksync_live_b(ram, st, map->phase) : period;
+      if (phase > 4)
+         phase = period;
+      if (phase == 1 || phase == 3)
+         for (i = 0; i < 4; i++)
+            if (sides[i] <= 1)
+               sides[i] ^= 1;
+   }
+   return true;
 }
 
 /* A card opens: waiting for its kickoff, the host's savestate wanted for it

@@ -41,7 +41,9 @@
  *                            S: e left, d right). The boxes follow the sides
  *                            picked at the game's controller select (WE3:
  *                            its Exhibition mode, inside the match) -
- *                            kailleraSyncPadSides(); before that, and in
+ *                            kailleraSyncPadSides(), flipped while the
+ *                            teams have changed ends (2nd half, extra
+ *                            time's 2nd half); before that, and in
  *                            other games, P1/P3 left, P2/P4 right. A player
  *                            on no side is left out.
  *                            A PNG file instead: ffmpeg blends it as is.
@@ -337,8 +339,9 @@ static void wc_over(uint32_t *dst, const uint32_t *src, size_t n)
 }
 
 /* Composes (when the arrangement changes) and blends the overlay onto the
-   RGB565 frame, centered at the top. Left boxes: whoever picked the left
-   side (LOCAL), in number order; right boxes: the right side (VISITA). No
+   RGB565 frame, centered at the top. Left boxes: whoever plays on the left
+   now (LOCAL; VISITA once the teams change ends), in number order; right
+   boxes: the right side. No
    choice to read (menus, an engine without the table): P1/P3 left, P2/P4
    right. Up to 2 a side; one a side = the one-bar layout. */
 static void wc_overlay(wc_t *wc, const wc_slot_t *s, uint16_t *dst)
