@@ -244,4 +244,5 @@ int kailleraMemcardPrepareExternal(const char *c, const char *g, const char *d) 
 int kailleraMemcardEmptySlotsExternal(void) { return 0; }
 int kailleraLiveEnabledExternal(void) { return 0; }
 void kailleraLiveMatchExternal(const char *s) { (void)s; }
+void kailleraGameEngineExternal(const char *s) { (void)s; }
 bool kailleraRetryConnectActive(void) { return false; }

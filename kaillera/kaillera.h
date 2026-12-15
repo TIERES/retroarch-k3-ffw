@@ -88,6 +88,9 @@ int kailleraMemcardEmptySlotsExternal(void);
    kaillera.c. */
 int kailleraLiveEnabledExternal(void);
 void kailleraLiveMatchExternal(const char* stateJson);
+/* The game is a Winning Eleven engine ("WE2002", "WE4"...): once per game,
+   for the DLL's WE Camp notice. See kaillera.c. */
+void kailleraGameEngineExternal(const char* engine);
 void cp1251_to_utf8(char* out, const char* in);
 extern bool kailleraNetplay;
 extern bool kailleraInitialised;
