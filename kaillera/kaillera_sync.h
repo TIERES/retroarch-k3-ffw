@@ -101,11 +101,12 @@ unsigned kailleraSyncCheckpointWanted(void);
 /* The WE Camp broadcaster's overlay (record_wecamp.c): the side each of
    players 1-4 picked at the game's controller select - 0 LOCAL (left), 1
    VISITA (right), 0xFF none - from the RAM table the Placar ao vivo reads
-   (WE2002, WE4, WE2000 U-23, J.League 2001; WE3 has none: its Exhibition
+   (WE2002, WE4, WE2000 U-23, J.League 2001, and J.League 2000 2nd - this
+   one only here, not in the Placar ao vivo; WE3 has none: its Exhibition
    mode instead, inside a match - 1P vs 2P, 1-2P vs CPU on the left...).
    In the 2nd half and extra time's 2nd half, when the teams have changed
    ends, the sides come flipped (LOCAL on the right), as the pitch and the
-   game's scoreboard show them.
+   game's scoreboard show them - in every one of these games.
    False while there is no choice to show: other games, or not a pad on each
    side yet (menus, the DEMO). Main thread (the video callback, after
    retro_run()). */

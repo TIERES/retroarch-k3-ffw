@@ -3182,20 +3182,15 @@ static void ksync_live_capture_names(const uint8_t *ram, const uint8_t *st,
    The same in WE2002, WE4, WE2000 U-23 and J.League 2001 (krec_harness with
    a multitap, 2026-12-11). No table (WE3): 1P LOCAL, 2P VISITA. False: not
    that table (menus' leftovers). */
-static bool ksync_live_pad_sides(const uint8_t *ram, const ksync_we_map *map, uint8_t sides[4])
+static bool ksync_pad_table_sides(const uint8_t *ram, size_t pads, uint8_t sides[4])
 {
    unsigned line;
 
-   sides[0] = 0;
-   sides[1] = 1;
-   sides[2] = sides[3] = 0xFF;
-   if (!map->pads)
-      return true;
-   sides[0] = sides[1] = 0xFF;
+   sides[0] = sides[1] = sides[2] = sides[3] = 0xFF;
    for (line = 0; line < 4; line++)
    {
-      unsigned pad  = ram[map->pads + line];
-      unsigned side = ram[map->pads + 4 + line];
+      unsigned pad  = ram[pads + line];
+      unsigned side = ram[pads + 4 + line];
       if (pad == 0xFF)
          continue;
       if (pad >= 8 || side > 1)
@@ -3203,6 +3198,16 @@ static bool ksync_live_pad_sides(const uint8_t *ram, const ksync_we_map *map, ui
       if (pad < 4)
          sides[pad] = (uint8_t)side;
    }
+   return true;
+}
+
+static bool ksync_live_pad_sides(const uint8_t *ram, const ksync_we_map *map, uint8_t sides[4])
+{
+   if (map->pads)
+      return ksync_pad_table_sides(ram, map->pads, sides);
+   sides[0] = 0;
+   sides[1] = 1;
+   sides[2] = sides[3] = 0xFF;
    return true;
 }
 
@@ -3719,6 +3724,66 @@ static bool ksync_we3_sides(const uint8_t *ram, const uint8_t *sc, const ksync_w
    return true;
 }
 
+/* Games the Placar ao vivo doesn't read (no ksync_we_maps entry), for the
+   overlay only: the controller select's table (ksync_pad_table_sides()'s
+   format), the team ids (a sanity check: < WE_TEAMS in a match) and the
+   phase (0/1 halves, 2/3 extra time, 4 the shootout). */
+typedef struct
+{
+   const char *serial;
+   size_t      pads;
+   size_t      team_id;
+   size_t      phase;
+} ksync_side_map;
+
+static const ksync_side_map ksync_side_maps[] = {
+   /* J.League Jikkyou Winning Eleven 2000 2nd - JWE2001's engine a year
+      earlier: its table, phase and clock 0x348 lower, the team ids (period
+      right after them) 0x330 (krec_harness, a 1x1 to the 2nd half,
+      2026-12-15). */
+   { "SLPM_866.68", 0x70FDD, 0x70C6C, 0x70E10 },
+};
+
+/* The side map of the game in the RAM (by its executable's name), NULL if
+   none. */
+static const ksync_side_map *ksync_side_map_of(const uint8_t *ram)
+{
+   size_t i;
+   for (i = 0; i < sizeof(ksync_side_maps) / sizeof(ksync_side_maps[0]); i++)
+      if (memcmp(ram + WE_SERIAL, ksync_side_maps[i].serial, 11) == 0)
+         return &ksync_side_maps[i];
+   return NULL;
+}
+
+/* The teams change ends at half time (and again in extra time): in the 2nd
+   half (phase 1) and extra time's 2nd half (3) LOCAL plays on the right and
+   the game's scoreboard shows VISITA first - seen in WE2002 (ProfOneTwo x
+   luiz, 2026-12-14), WE4, WE3, WE2000 U-23, J.League 2001 and J.League 2000
+   2nd (krec_harness, 2026-12-15). The overlay follows the pitch: each
+   player's side flips, however many a side (1x1, 2x1, 3x1, 2x2). */
+static void ksync_sides_by_phase(uint8_t sides[4], unsigned phase)
+{
+   unsigned i;
+   if (phase != 1 && phase != 3)
+      return;
+   for (i = 0; i < 4; i++)
+      if (sides[i] <= 1)
+         sides[i] ^= 1;
+}
+
+/* A pad on each side (not the menus, nor the DEMO - ksync_live_sides()). */
+static bool ksync_sides_both(const uint8_t sides[4])
+{
+   bool local = false, visita = false;
+   unsigned i;
+   for (i = 0; i < 4; i++)
+   {
+      local  |= sides[i] == 0;
+      visita |= sides[i] == 1;
+   }
+   return local && visita;
+}
+
 /* See kaillera_sync.h. The engine's table read straight from the RAM: the
    broadcaster plays a Watch Live replay, where the rest of this file sleeps
    (no RAM digests, no Placar ao vivo). The table is read by line, as the
@@ -3730,8 +3795,9 @@ bool kailleraSyncPadSides(uint8_t sides[4])
 {
    struct retro_core_t *core = &runloop_state_get_ptr()->current_core;
    const ksync_we_map *map;
+   const ksync_side_map *lite;
    const uint8_t *ram, *sc, *st;
-   unsigned period, clock, phase, i;
+   unsigned period, clock, phase;
    size_t size;
 
    if (!core->retro_get_memory_data || !core->retro_get_memory_size)
@@ -3742,32 +3808,33 @@ bool kailleraSyncPadSides(uint8_t sides[4])
       return false;
    sc = ksync_live_scratchpad();
    if (!(map = ksync_live_map(ram, sc)))
-      return false;
+   {
+      if (!(lite = ksync_side_map_of(ram))
+            || !ksync_pad_table_sides(ram, lite->pads, sides) || !ksync_sides_both(sides))
+         return false;
+      /* in a match (menus' leftovers: as picked) */
+      if (ram[lite->team_id] < WE_TEAMS && ram[lite->team_id + 1] < WE_TEAMS
+            && (phase = ram[lite->phase]) <= 4)
+         ksync_sides_by_phase(sides, phase);
+      return true;
+   }
    if (!map->pads)
    {
       if (!ksync_we3_sides(ram, sc, map, sides))
          return false;
    }
-   /* (ksync_live_sides(): a pad on each side - not the menus, nor the DEMO.) */
-   else if (!ksync_live_pad_sides(ram, map, sides) || !ksync_live_sides(ram, map))
+   else if (!ksync_live_pad_sides(ram, map, sides) || !ksync_sides_both(sides))
       return false;
 
-   /* The teams change ends at half time (and again in extra time): in the
-      2nd half (phase 1) and extra time's 2nd half (3) LOCAL plays on the
-      right - the game's scoreboard swaps its flags too (WE2002, ProfOneTwo x
-      luiz, 2026-12-14) - so the overlay's boxes follow the pitch: each
-      player's side flips. Phase as the Reconectar's clock reads it
-      (ksync_resume_clock()); no match in the RAM (menus): as picked. */
+   /* Phase as the Reconectar's clock reads it (ksync_resume_clock()); no
+      match in the RAM (menus): as picked. */
    st = map->scratch ? sc : ram;
    if (st && ksync_live_valid(ram, st, map, &period, &clock))
    {
       phase = map->phase ? ksync_live_b(ram, st, map->phase) : period;
       if (phase > 4)
          phase = period;
-      if (phase == 1 || phase == 3)
-         for (i = 0; i < 4; i++)
-            if (sides[i] <= 1)
-               sides[i] ^= 1;
+      ksync_sides_by_phase(sides, phase);
    }
    return true;
 }
