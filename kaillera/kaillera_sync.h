@@ -98,6 +98,11 @@ void kailleraSyncAfterFrame(unsigned frame);
    starts the match's YouTube live from it. */
 unsigned kailleraSyncCheckpointWanted(void);
 
+/* The Placar ao vivo's number for core frame `core_frame` (current_core_frame),
+   asked at the top of that frame, before it runs: the count restarts at 1 on
+   a Reconectar's first live frame (kailleraSyncRetryConnectGoLive()). */
+unsigned kailleraSyncLiveFrameOf(unsigned core_frame);
+
 /* The WE Camp broadcaster's overlay (record_wecamp.c): the side each of
    players 1-4 picked at the game's controller select - 0 LOCAL (left), 1
    VISITA (right), 0xFF none - from the RAM table the Placar ao vivo reads

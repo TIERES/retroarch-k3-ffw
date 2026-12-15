@@ -39,6 +39,10 @@ static pthread_t threadk;
 bool kailleraInitialised;
 bool kailleraNetplay;
 bool kailleraPlaybackMode;
+/* A Reconectar just went live (the countdown's end): the next
+   kailleraWatchServiceCheckpoint() sends the WE Camp broadcaster that frame's
+   savestate (KAILLERA_RECONNECT_CARD). Cleared at each game's start. */
+static bool s_rc_golive_checkpoint;
 int kNumPlayers;
 int kPlayerNumber;
 #ifdef KAILLERA_DEFAULT
@@ -268,6 +272,7 @@ static int WINAPI kailleraGameCallback(char* game, int player, int numPlayers)
    //kaillera_buttons_write = 0;
    current_core_frame = 0;
    track_0_port_cntr = 0;
+   s_rc_golive_checkpoint = false;
 
 #ifdef _WIN32
    SetForegroundWindow(main_window.hwnd);
@@ -1678,7 +1683,19 @@ void kailleraWatchServiceCheckpoint(void) {
 #else
    size_t   state_size, size;
    char    *state_buf;
-   unsigned card = kailleraSyncCheckpointWanted();
+   unsigned card, frame = current_core_frame;
+
+   if (s_rc_golive_checkpoint) {
+      /* A Reconectar's first live frame (a card's start wanted now waits
+         for the next frame, still taken with its own frame number). Its
+         number in the Placar ao vivo's count - the one of the stop frame
+         the site sends - restarts here (kailleraSyncLiveFrameOf()). */
+      s_rc_golive_checkpoint = false;
+      card  = KAILLERA_RECONNECT_CARD;
+      frame = kailleraSyncLiveFrameOf(current_core_frame);
+   }
+   else
+      card = kailleraSyncCheckpointWanted();
 
    if (!card || kailleraStreamUploadCheckpointF == NULL)
       return;
@@ -1698,7 +1715,7 @@ void kailleraWatchServiceCheckpoint(void) {
          WatchStateTrailerFill(state_buf + state_size);
          size  = state_size + sizeof(watch_state_trailer_t);
          size += kailleraCheckpointCards(state_buf + size);
-         kailleraStreamUploadCheckpointF((int)card, (int)current_core_frame, state_buf, (int)size);
+         kailleraStreamUploadCheckpointF((int)card, (int)frame, state_buf, (int)size);
       }
    }
    free(state_buf);
@@ -3504,6 +3521,11 @@ static void TickRetryConnectSequence(void) {
             /* Host and peers reach this with no frame run since loading the
                same state - start the RAM desync detector counting from here. */
             kailleraSyncRetryConnectGoLive();
+            /* The WE Camp broadcaster plays the resumed match from this
+               state: its stream has the replay's frames before it and no mark
+               of where the saved point was loaded, so from frame 0 it showed
+               the game's boot and menus (Walter, 2026-12-15). */
+            s_rc_golive_checkpoint = true;
             /* The held messages: dropped, but an error - nothing over the
                game coming back (see kailleraOsdHold()). */
             if (KOsdHolding())

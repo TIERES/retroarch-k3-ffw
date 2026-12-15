@@ -22,6 +22,8 @@ One session per process:
 2. `EndKailleraGame()` stops the stream before the content closes.
 3. Then it calls `retroarch_main_quit()`. `CMD_EVENT_QUIT` is refused while the DLL is loaded, and the DLL's headless loop never returns.
 
+A Reconectar's game streams from the game's boot, then a few replay frames, then the loaded saved point, with no mark of where it was loaded, so it can't be watched from frame 0. At the go-live countdown's end the host's PC sends the savestate of the first live frame as card `KAILLERA_RECONNECT_CARD` (1), with its frame in the Placar ao vivo's count (`kailleraSyncLiveFrameOf()`). wg-camp starts the broadcast of a resumed match only from it (`WECAMP_BROADCAST_CHECKPOINT=1`).
+
 ### Stream output (`record/drivers/record_wecamp.c`)
 
 This is a record driver named "wecamp", registered before "null" in `record_drivers[]`. Its init returns NULL unless `WECAMP_BROADCASTER` is set.

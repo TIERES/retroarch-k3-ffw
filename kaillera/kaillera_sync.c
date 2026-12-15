@@ -4411,6 +4411,17 @@ unsigned kailleraSyncCheckpointWanted(void)
    return card;
 }
 
+/* See kaillera_sync.h. A renumbering still pending is latched after this
+   frame (kailleraSyncAfterFrame()), making it frame 1. */
+unsigned kailleraSyncLiveFrameOf(unsigned core_frame)
+{
+   bool pending;
+   KSYNC_LOCK();
+   pending = ksync_renumber_pending;
+   KSYNC_UNLOCK();
+   return pending ? 1 : core_frame - ksync_frame_base;
+}
+
 /* A player left the Kaillera game (the DLL's drop callback). */
 void kailleraSyncPlayerDropped(const char *nick)
 {

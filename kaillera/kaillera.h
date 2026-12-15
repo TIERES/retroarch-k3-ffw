@@ -299,6 +299,12 @@ void kailleraWatchServiceStateRequest();
    PC sending the Stream ao vivo. No-op otherwise (nearly every frame). */
 void kailleraWatchServiceCheckpoint(void);
 
+/* The card key of a Reconectar's go-live savestate (wg-camp's
+   broadcaster.RECONNECT_CARD): the resumed match, played by the broadcaster
+   from its first live frame. Its frame is the Placar ao vivo's count, 1 there
+   (a card's start never is: a session starts at the game's boot). */
+#define KAILLERA_RECONNECT_CARD 1
+
 extern volatile int kailleraInitialisedInternal;
 extern int kNumPlayers;
 extern int kPlayerNumber;
