@@ -90,6 +90,10 @@ void kailleraSyncFrameTick(void);
    detects an actual mid-match desync (4. below). */
 void kailleraSyncAfterFrame(unsigned frame);
 
+/* Placar ao vivo: a match's card is open at WE Camp - from the match settings
+   screen (or the Repeat / the kickoff) to the match's end. */
+bool kailleraSyncLiveCardOpen(void);
+
 /* Placar ao vivo: the WE Camp card a savestate was asked for (its start
    frame - the match's settings screen, a Repeat or its kickoff), once; 0 =
    none. kaillera.c takes the savestate at the top of the next frame and the

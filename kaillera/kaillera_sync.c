@@ -4005,6 +4005,17 @@ static void ksync_live_sample(const uint8_t *ram, size_t size, const uint8_t *sc
       }
       else if (ksync_live.armed && period == 0 && clock < ksync_live.prev_clock)
          ksync_live_start(ram, st, map, frame, ksync_live.armed);
+      /* The kickoff whose clock didn't jump: they left the last match before
+         the ball rolled (wrong kits...) - WE2002 keeps the clock where it was,
+         at the half's length or close to it, and sets the same again. With a
+         card waiting, the kickoff is the clock starting to run with the ball
+         in play, out of the front-end menus. (17/12/2026: a whole match lost,
+         its card dropped after KSYNC_LIVE_WAIT_FRAMES.) */
+      else if (!ksync_live.active && ksync_live.card_wait && !map->kick_on_run
+            && period == 0 && phase == 0 && state == 1 && in_play && in_match
+            && clock >= KSYNC_LIVE_MIN_KICKOFF && clock < ksync_live.prev_clock
+            && (!map->menu || ram[map->menu] != map->menu_front))
+         ksync_live_start(ram, st, map, frame, ksync_live.prev_clock);
       /* Joined mid-match (retry-connect): the clock is already running. Only
          right after the go-live - the team select screen has a counter
          going down too (a phantom match before "Start match"). */
@@ -4327,6 +4338,12 @@ static void ksync_player_left_save(void)
 /* ------------------------------------------------------------------------ */
 /* 4. (cont.) Per-frame RAM digest + restore point capture                   */
 /* ------------------------------------------------------------------------ */
+
+/* See kaillera_sync.h. */
+bool kailleraSyncLiveCardOpen(void)
+{
+   return ksync_live.card != 0;
+}
 
 void kailleraSyncAfterFrame(unsigned frame)
 {
